@@ -2315,9 +2315,11 @@ dependencies = [
 name = "loreforge-formats"
 version = "0.1.0"
 dependencies = [
+ "ab_glyph",
  "aes",
  "criterion",
  "encoding_rs",
+ "epaint_default_fonts",
  "flate2",
  "html5gum",
  "image",
@@ -2328,7 +2330,9 @@ dependencies = [
  "md-5",
  "memchr",
  "quick-xml 0.42.0",
+ "rayon",
  "regex",
+ "rusqlite",
  "serde_json",
  "sha2",
  "tempfile",

@@ -12,8 +12,8 @@ and add books dropped into a watched folder. Phase 2 (metadata) has started: `lo
 reads and writes the metadata embedded in EPUB, PDF, MOBI, AZW3, CBZ, FB2, DOCX, TXTZ and HTMLZ
 files, and reads CBR comics and the metadata Calibre finds in plain TXT and HTML books. It also
 extracts the cover image of EPUB, MOBI, AZW3, CBZ, FB2, DOCX, TXTZ and HTMLZ books, choosing the
-same picture Calibre does. The
-desktop app does not show a library yet. The roadmap and checklist live in the shared LoreForge Roadmap & Checklist document.
+same picture Calibre does, draws covers for books without one, and keeps a folder of cover
+thumbnails, made in parallel. The desktop app does not show a library yet. The roadmap and checklist live in the shared LoreForge Roadmap & Checklist document.
 
 ## Platforms
 
@@ -125,3 +125,6 @@ Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or
 Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in
 LoreForge by you, as defined in the Apache-2.0 license, shall be dual licensed as above, without any
 additional terms or conditions.
+
+Generated covers are set in Ubuntu Light, taken from the `epaint_default_fonts` crate and
+licensed under the [Ubuntu Font Licence 1.0](https://ubuntu.com/legal/font-licence).

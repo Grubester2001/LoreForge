@@ -17,6 +17,7 @@
 mod add;
 mod auto_add;
 mod backup;
+mod cover;
 mod custom;
 mod files;
 pub mod layout;
@@ -41,6 +42,7 @@ use thiserror::Error;
 pub use self::add::{AddOutcome, DuplicateReason, Duplicates};
 pub use self::auto_add::{AutoAddOptions, AutoAdded};
 pub use self::backup::{BackupSummary, OPF_FILE};
+pub use self::cover::COVER_FILE;
 pub use self::custom::{CustomColumn, CustomDatatype};
 use self::files::{LibraryFiles, OsFiles};
 pub use self::sidecar::SIDECAR_FILE;
@@ -108,6 +110,9 @@ pub enum LibraryError {
         /// Why the value was refused.
         reason: &'static str,
     },
+    /// A cover to store is not a JPEG image; Calibre keeps every cover as `cover.jpg`.
+    #[error("the cover is not a JPEG image")]
+    NotJpeg,
     /// A book to add has no files.
     #[error("the book has no files to add")]
     NoFiles,

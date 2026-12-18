@@ -7,6 +7,9 @@
 //! [`comic`]), `FictionBook` (FB2, also zipped; [`fb2`]), Word documents (DOCX; [`docx`]),
 //! TXTZ and HTMLZ archives ([`extz`]), and, read only as in Calibre, plain text ([`txt`]) and
 //! HTML ([`html`]).
+//!
+//! Covers: each format's `read_cover` finds the cover Calibre would, [`cover::generate`] draws a
+//! cover for a book without one, and [`thumbnail`] keeps a folder of small copies for browsing.
 
 mod archive;
 pub mod comic;
@@ -25,6 +28,7 @@ pub mod mobi;
 pub mod opf;
 pub mod pdf;
 mod replace;
+pub mod thumbnail;
 mod tree;
 pub mod txt;
 mod values;

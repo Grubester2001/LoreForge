@@ -176,6 +176,23 @@ All notable changes to LoreForge are recorded here. The format follows
   Reading a cover from a 20 MB book takes about 0.4 ms for EPUB, 35 microseconds for MOBI,
   0.2 ms for CBZ, 4 ms for DOCX and 50 ms for FB2 (the whole file is parsed). PDF, CBR and CB7
   covers and EPUB title pages that would need rendering are not supported yet.
+- Cover generation: `cover::generate::CoverDesign` draws a cover (600 x 800 by default, as
+  Calibre's) from a book's title, authors and series in one of four colour themes, picked from
+  the title unless chosen. Each text is set as large as fits, wrapped between words, and cut
+  short with an ellipsis only when it cannot fit; the typeface is Ubuntu Light (Latin, Greek and
+  Cyrillic). Drawing a cover takes about 7.5 ms.
+- `Cover::to_jpeg` converts a cover the way Calibre converts a new library cover (JPEGs kept as
+  they are, other images saved as JPEG at quality 90 on white).
+- Library covers: `CalibreLibrary::set_cover`, `remove_cover` and `cover_path` store, delete and
+  locate a book's `cover.jpg`, keeping `has_cover`, `last_modified` and the `metadata.opf`
+  backup in step (verified against Calibre 9.20's `calibredb set_metadata --field cover:`, and
+  clean under `check_library`). `COVER_FILE` names the file, and `LibraryError::NotJpeg` refuses
+  anything but a JPEG.
+- Cover thumbnails: `thumbnail::ThumbnailCache` keeps one small JPEG per book, made on every
+  processor core with rayon. Each thumbnail records the cover and size it was made from, so a
+  changed cover or thumbnail size is remade without any index file, and `refresh` deletes the
+  thumbnails of books that are gone. Making 64 thumbnails of 1200 x 1800 covers takes about
+  90 ms; checking that 64 are current takes about 0.6 ms.
 - `FormatError::Image` for images that cannot be decoded or re-encoded.
 - `FormatError::Unsupported` for format features LoreForge cannot handle.
 - Criterion benchmarks for PDF metadata: reading a 20 MB PDF with 2,000 pages takes about

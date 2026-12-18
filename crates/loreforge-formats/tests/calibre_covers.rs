@@ -6,6 +6,7 @@
 //! `LOREFORGE_REAL_BOOKS`) and the MOBI, AZW3, FB2, DOCX, TXTZ and HTMLZ files Calibre converts
 //! them to check the common cases. LoreForge must return the same bytes Calibre saves, except
 //! for MOBI covers Calibre converts to JPEG itself, where the picture's size must match.
+//! Covers stored in a library must match what `calibredb set_metadata` stores.
 
 use std::fmt::Write as _;
 use std::io::{Cursor, Write as _};
@@ -14,6 +15,9 @@ use std::process::Command;
 
 use common::{calibre_cover, calibre_tool, files_below};
 use image::{DynamicImage, ImageFormat as Encoding, Rgb, RgbImage};
+use loreforge_core::library::calibre::{COVER_FILE, CalibreLibrary, DATABASE_FILE, OpenMode};
+use loreforge_core::library::ids::BookId;
+use loreforge_formats::cover::generate::CoverDesign;
 use loreforge_formats::cover::{Cover, ImageFormat};
 use loreforge_formats::{FormatError, comic, docx, epub, extz, fb2, mobi};
 use zip::write::SimpleFileOptions;
@@ -686,4 +690,129 @@ fn real_book_covers_match_calibre() {
         }
     }
     assert!(found.is_empty(), "{}", found.join("\n"));
+}
+
+/// Run Calibre's `calibredb` with `args` on the library in `library`.
+fn calibredb(library: &Path, args: &[&str]) -> String {
+    let output = Command::new(calibre_tool("calibredb"))
+        .args(args)
+        .arg("--library-path")
+        .arg(library)
+        .output()
+        .expect("calibredb runs");
+    assert!(
+        output.status.success(),
+        "calibredb {args:?} failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+/// A new library in `folder` holding one book, added by Calibre.
+fn library_with_one_book(folder: &Path) -> PathBuf {
+    std::fs::create_dir_all(folder).expect("library parent folder");
+    let book = folder.join("dune.txt");
+    std::fs::write(&book, "It was a dark and stormy night.").expect("write book");
+    // Calibre refuses library paths of 75 characters or more, so names are short.
+    let library = folder.join("lib");
+    let book = book.to_str().expect("UTF-8 temp path");
+    calibredb(
+        &library,
+        &["add", "--title", "Dune", "--authors", "Frank Herbert", book],
+    );
+    library
+}
+
+/// Whether the library's only book is flagged as having a cover.
+fn has_cover(library: &Path) -> bool {
+    rusqlite::Connection::open(library.join(DATABASE_FILE))
+        .and_then(|conn| conn.query_row("SELECT has_cover FROM books", [], |row| row.get(0)))
+        .expect("read has_cover")
+}
+
+/// A generated cover (a JPEG) and a PNG stored as a library book's cover, by Calibre's
+/// `calibredb set_metadata --field cover:` and by LoreForge's `set_cover` (after `to_jpeg`),
+/// must leave the same flag and the same picture; a JPEG is stored byte for byte.
+#[test]
+#[ignore = "needs Calibre: set LOREFORGE_CALIBREDB"]
+fn library_covers_match_calibre() {
+    let folder = tempfile::tempdir().expect("temp dir");
+    let generated = CoverDesign::new("Dune")
+        .authors(&["Frank Herbert"])
+        .series("Dune Chronicles", 1.0)
+        .render()
+        .expect("cover renders");
+    let images = [
+        ("generated.jpg", generated.into_data(), true),
+        ("drawn.png", picture(300, 420, 40, Encoding::Png), false),
+    ];
+    for (number, (name, image, is_jpeg)) in images.into_iter().enumerate() {
+        let case = folder.path().join(number.to_string());
+        std::fs::create_dir_all(&case).expect("case folder");
+        let image_path = case.join(name);
+        std::fs::write(&image_path, &image).expect("write image");
+        let by_calibre = library_with_one_book(&case.join("c"));
+        let by_loreforge = library_with_one_book(&case.join("l"));
+
+        let field = format!("cover:{}", image_path.display());
+        calibredb(&by_calibre, &["set_metadata", "1", "--field", &field]);
+        let mut library =
+            CalibreLibrary::open(&by_loreforge, OpenMode::ReadWrite).expect("open library");
+        let jpeg = Cover::new(image.clone())
+            .to_jpeg()
+            .expect("converts to JPEG");
+        library.set_cover(BookId::new(1), &jpeg).expect("set cover");
+        let book = library.book(BookId::new(1)).expect("book loads");
+        let stored = library.cover_path(&book).expect("book has a cover");
+        drop(library);
+
+        let calibre_file = by_calibre.join("Frank Herbert/Dune (1)").join(COVER_FILE);
+        let calibre_bytes = std::fs::read(&calibre_file).expect("Calibre stored a cover");
+        let loreforge_bytes = std::fs::read(&stored).expect("LoreForge stored a cover");
+        assert_eq!(
+            stored,
+            by_loreforge.join("Frank Herbert/Dune (1)").join(COVER_FILE)
+        );
+        assert_eq!(
+            (has_cover(&by_calibre), has_cover(&by_loreforge)),
+            (true, true)
+        );
+        assert_eq!(
+            ImageFormat::sniff(&loreforge_bytes),
+            Some(ImageFormat::Jpeg)
+        );
+        if is_jpeg {
+            assert_eq!(
+                loreforge_bytes, calibre_bytes,
+                "{name}: a JPEG is stored as it is"
+            );
+        } else {
+            assert!(
+                same_picture(&loreforge_bytes, &calibre_bytes),
+                "{name}: same picture"
+            );
+        }
+        assert_check_library_clean(&by_loreforge);
+
+        let mut library =
+            CalibreLibrary::open(&by_loreforge, OpenMode::ReadWrite).expect("open library");
+        library.remove_cover(BookId::new(1)).expect("remove cover");
+        drop(library);
+        assert!(!has_cover(&by_loreforge));
+        assert!(!stored.exists());
+        assert_check_library_clean(&by_loreforge);
+    }
+}
+
+/// Fail if Calibre's `check_library` reports any problem.
+fn assert_check_library_clean(library: &Path) {
+    let report = calibredb(library, &["check_library", "--csv"]);
+    let problems: Vec<&str> = report
+        .lines()
+        .filter(|line| !line.trim().is_empty() && !line.starts_with("Vacuuming"))
+        .collect();
+    assert!(
+        problems.is_empty(),
+        "check_library found problems: {problems:?}"
+    );
 }

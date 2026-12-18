@@ -5,6 +5,7 @@
 //! cover can be shown or saved without loss. [`Cover::format`] tells what kind of image the
 //! bytes hold, recognised as Calibre recognises images.
 
+pub mod generate;
 pub(crate) mod opf;
 pub(crate) mod page;
 
@@ -54,6 +55,28 @@ impl Cover {
     #[must_use]
     pub fn format(&self) -> Option<ImageFormat> {
         ImageFormat::sniff(&self.data)
+    }
+
+    /// The cover as a JPEG, ready to store as a library's `cover.jpg`, converted the way
+    /// Calibre converts a new cover: a JPEG is kept as it is; any other image is put on white
+    /// where transparent and saved as JPEG at quality 90, at its own size.
+    ///
+    /// # Errors
+    ///
+    /// [`FormatError::Image`] if the image cannot be decoded or encoded.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use loreforge_formats::epub;
+    ///
+    /// if let Some(cover) = epub::read_cover("book.epub".as_ref())? {
+    ///     std::fs::write("cover.jpg", cover.to_jpeg()?)?;
+    /// }
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn to_jpeg(&self) -> Result<Vec<u8>, FormatError> {
+        jpeg_within(self.data.clone(), (u32::MAX, u32::MAX), Resize::Smooth)
     }
 }
 
@@ -263,11 +286,35 @@ pub(crate) fn dimensions(data: &[u8]) -> Option<(u64, u64)> {
 ///
 /// [`FormatError::Image`] if the image cannot be decoded or encoded.
 pub(crate) fn as_jpeg(data: Vec<u8>) -> Result<Vec<u8>, FormatError> {
+    jpeg_within(data, MAX_COVER_SIZE, Resize::Smooth)
+}
+
+/// How an image is shrunk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Resize {
+    /// Bilinear filtering, as Calibre shrinks covers.
+    Smooth,
+    /// Area averaging, several times faster and as sharp when shrinking a lot (thumbnails).
+    Fast,
+}
+
+/// `data` as a JPEG no larger than `bounds`: a JPEG that fits is kept as it is; anything else is
+/// decoded, shrunk to fit (keeping its shape), put on white where transparent, and saved as JPEG
+/// at quality 90.
+///
+/// # Errors
+///
+/// [`FormatError::Image`] if the image cannot be decoded or encoded.
+pub(crate) fn jpeg_within(
+    data: Vec<u8>,
+    bounds: (u32, u32),
+    resize: Resize,
+) -> Result<Vec<u8>, FormatError> {
     // A JPEG has no transparency, so its header says whether it can be kept as it is.
     if ImageFormat::sniff(&data) == Some(ImageFormat::Jpeg)
         && let Ok(size) = imagesize::blob_size(&data)
         && let (Ok(width), Ok(height)) = (u32::try_from(size.width), u32::try_from(size.height))
-        && fit(width, height, MAX_COVER_SIZE) == (width, height)
+        && fit(width, height, bounds) == (width, height)
     {
         return Ok(data);
     }
@@ -275,20 +322,27 @@ pub(crate) fn as_jpeg(data: Vec<u8>) -> Result<Vec<u8>, FormatError> {
         .with_guessed_format()?
         .decode()
         .map_err(|error| FormatError::Image(error.to_string()))?;
-    let (width, height) = (image.width(), image.height());
-    let fitted = fit(width, height, MAX_COVER_SIZE);
-    let is_jpeg = ImageFormat::sniff(&data) == Some(ImageFormat::Jpeg);
-    if is_jpeg && fitted == (width, height) && !image.color().has_alpha() {
-        return Ok(data);
-    }
-    let image = if fitted == (width, height) {
+    let (width, height) = fit(image.width(), image.height(), bounds);
+    let image = if (width, height) == (image.width(), image.height()) {
         image
     } else {
-        image.resize_exact(fitted.0, fitted.1, FilterType::Triangle)
+        match resize {
+            Resize::Smooth => image.resize_exact(width, height, FilterType::Triangle),
+            Resize::Fast => image.thumbnail_exact(width, height),
+        }
     };
-    let flat = on_white(&image);
+    encode_jpeg(&on_white(&image))
+}
+
+/// `image` saved as JPEG at Calibre's cover quality.
+///
+/// # Errors
+///
+/// [`FormatError::Image`] if encoding fails.
+pub(crate) fn encode_jpeg(image: &RgbImage) -> Result<Vec<u8>, FormatError> {
     let mut out = Vec::new();
-    flat.write_with_encoder(JpegEncoder::new_with_quality(&mut out, JPEG_QUALITY))
+    image
+        .write_with_encoder(JpegEncoder::new_with_quality(&mut out, JPEG_QUALITY))
         .map_err(|error| FormatError::Image(error.to_string()))?;
     Ok(out)
 }

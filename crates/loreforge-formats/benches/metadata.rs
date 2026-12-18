@@ -10,19 +10,24 @@
 //! DOCX: reading and rewriting the properties of a 20 MB document with 200 images. For TXT and
 //! HTML: reading the header of a 20 MB book (Calibre reads only its start). For TXTZ: reading
 //! and rewriting the package document of an archive holding 20 MB of text. Cover benchmarks
-//! read a 600 by 800 JPEG cover from the 20 MB EPUB, MOBI, FB2 (base64), CBZ and DOCX files.
+//! read a 600 by 800 JPEG cover from the 20 MB EPUB, MOBI, FB2 (base64), CBZ and DOCX files,
+//! draw a 600 by 800 cover, and make thumbnails of 64 covers of 1200 by 1800 (and check that 64
+//! thumbnails are current).
 //!
 //! Run with `cargo bench -p loreforge-formats --bench metadata`.
 
 use std::fmt::Write as _;
 use std::hint::black_box;
 use std::io::Write as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
 use jiff::Timestamp;
+use loreforge_core::library::ids::BookId;
 use loreforge_formats::ReadContext;
+use loreforge_formats::cover::generate::CoverDesign;
 use loreforge_formats::opf::{read_metadata, write_metadata};
+use loreforge_formats::thumbnail::ThumbnailCache;
 use loreforge_formats::{BookMetadata, comic, docx, epub, extz, fb2, html, mobi, pdf, txt};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
@@ -36,8 +41,8 @@ const CHAPTER_COUNT: usize = 300;
 const CHAPTER_BYTES: usize = 70_000;
 
 /// A 600 by 800 JPEG with a gradient, about the size of a real cover.
-fn cover_jpeg() -> Vec<u8> {
-    let image = image::RgbImage::from_fn(600, 800, |x, y| {
+fn jpeg(width: u32, height: u32) -> Vec<u8> {
+    let image = image::RgbImage::from_fn(width, height, |x, y| {
         // The lowest byte of each value: a repeating gradient.
         image::Rgb([
             x.to_le_bytes()[0],
@@ -136,7 +141,7 @@ fn build_epub(path: &Path, opf: &str) {
         .expect("entry");
     writer.write_all(opf.as_bytes()).expect("write");
     writer.start_file("cover.jpg", stored).expect("entry");
-    writer.write_all(&cover_jpeg()).expect("write");
+    writer.write_all(&jpeg(600, 800)).expect("write");
     // Stored, so the archive really is about CHAPTER_COUNT * CHAPTER_BYTES on disk.
     let chapter = vec![b'x'; CHAPTER_BYTES];
     for number in 0..CHAPTER_COUNT {
@@ -274,7 +279,7 @@ fn mobi_benchmarks(criterion: &mut Criterion) {
         text_records: 5_000,
         text_size: 4_096,
         kf8: true,
-        images: vec![cover_jpeg()],
+        images: vec![jpeg(600, 800)],
         ..mobi_builder::MobiSpec::default()
     };
     std::fs::write(&path, mobi_builder::build_mobi(&spec)).expect("write MOBI");
@@ -357,7 +362,7 @@ fn fb2_benchmarks(criterion: &mut Criterion) {
         book.push_str("  </section>\n");
     }
     book.push_str(" </body>\n<binary id=\"cover.jpg\" content-type=\"image/jpeg\">");
-    book.push_str(&base64(&cover_jpeg()));
+    book.push_str(&base64(&jpeg(600, 800)));
     book.push_str("</binary>\n</FictionBook>\n");
     std::fs::write(&path, book).expect("write FB2");
     let metadata = fb2::read_metadata(&path).expect("readable FB2");
@@ -451,7 +456,7 @@ fn docx_benchmarks(criterion: &mut Criterion) {
     writer
         .start_file("word/media/cover.jpg", SimpleFileOptions::default())
         .expect("cover");
-    writer.write_all(&cover_jpeg()).expect("cover data");
+    writer.write_all(&jpeg(600, 800)).expect("cover data");
     writer.finish().expect("finish DOCX");
     let metadata = docx::read_metadata(&path).expect("readable DOCX");
 
@@ -514,6 +519,41 @@ fn text_benchmarks(criterion: &mut Criterion) {
     });
 }
 
+/// Drawing a cover, and thumbnails of a library's covers.
+fn cover_benchmarks(criterion: &mut Criterion) {
+    criterion.bench_function("generate_cover", |bench| {
+        let design = CoverDesign::new("The Left Hand of Darkness")
+            .authors(&["Ursula K. Le Guin"])
+            .series("Hainish Cycle", 6.0);
+        bench.iter(|| black_box(&design).render());
+    });
+
+    let folder = tempfile::tempdir().expect("temp dir");
+    let picture = jpeg(1200, 1800);
+    let covers: Vec<(BookId, PathBuf)> = (0..64)
+        .map(|id| {
+            let path = folder.path().join(format!("{id}.jpg"));
+            std::fs::write(&path, &picture).expect("write cover");
+            (BookId::new(id), path)
+        })
+        .collect();
+    criterion.bench_function("thumbnails_create_64", |bench| {
+        bench.iter_batched(
+            || tempfile::tempdir().expect("cache dir"),
+            |cache_folder| {
+                let cache = ThumbnailCache::open(cache_folder.path(), 200, 300).expect("cache");
+                cache.refresh(black_box(&covers)).expect("refresh")
+            },
+            BatchSize::PerIteration,
+        );
+    });
+    let cache = ThumbnailCache::open(folder.path().join("cache"), 200, 300).expect("cache");
+    cache.refresh(&covers).expect("first refresh");
+    criterion.bench_function("thumbnails_current_64", |bench| {
+        bench.iter(|| cache.refresh(black_box(&covers)));
+    });
+}
+
 criterion_group!(
     benches,
     opf_benchmarks,
@@ -522,6 +562,7 @@ criterion_group!(
     comic_benchmarks,
     fb2_benchmarks,
     docx_benchmarks,
-    text_benchmarks
+    text_benchmarks,
+    cover_benchmarks
 );
 criterion_main!(benches);
