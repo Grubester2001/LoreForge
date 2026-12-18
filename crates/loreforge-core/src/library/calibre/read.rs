@@ -23,7 +23,7 @@ const RATINGS_SQL: &str = "SELECT link.book, ratings.rating \
     FROM books_ratings_link AS link JOIN ratings ON ratings.id = link.rating";
 const LANGUAGES_SQL: &str = "SELECT link.book, languages.lang_code \
     FROM books_languages_link AS link JOIN languages ON languages.id = link.lang_code \
-    ORDER BY link.book, link.item_order";
+    ORDER BY link.book, link.item_order, link.id";
 const IDENTIFIERS_SQL: &str = "SELECT book, type, val FROM identifiers";
 const COMMENTS_SQL: &str = "SELECT book, text FROM comments";
 const FILES_SQL: &str = "SELECT book, format, uncompressed_size, name FROM data ORDER BY id";

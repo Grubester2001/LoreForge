@@ -1,18 +1,75 @@
 //! Changing book metadata in a Calibre library.
 //!
-//! Every change runs in one transaction: either all of it lands or none of it does. Changing a
-//! book's title or authors does not yet rename its folder; Calibre accepts folders whose names
-//! no longer match, and renaming arrives with the folder-layout work.
+//! Every change runs in one transaction: either all of it lands or none of it does. Each change
+//! also records the book as dirty (see [`mark_dirty`]) and, like Calibre, deletes authors, tags,
+//! series, publishers, ratings and languages that no book uses any more.
+//!
+//! Changing a book's title or authors does not yet rename its folder; Calibre accepts folders
+//! whose names no longer match, and renaming arrives with the folder-layout work.
 
 use jiff::Timestamp;
-use rusqlite::{OptionalExtension, Transaction, params};
+use rusqlite::types::FromSql;
+use rusqlite::{OptionalExtension, ToSql, Transaction, params};
 
-use super::{CalibreLibrary, LibraryError, author_name_to_db, format_timestamp};
+use super::{
+    CalibreLibrary, LibraryError, UNDEFINED_DATE_TEXT, author_name_to_db, format_timestamp,
+};
 use crate::library::ids::{AuthorId, BookId};
+use crate::library::model::Rating;
 use crate::library::sort::{author_sort, join_author_sorts};
 
 /// Title and author Calibre uses when none is given.
 const UNKNOWN: &str = "Unknown";
+
+/// How one kind of shared value (a tag, a series, ...) is stored: a value table holding each
+/// distinct value once, and a link table joining books to values.
+///
+/// The names are compile-time constants, never user input, so building SQL from them is safe.
+#[derive(Debug, Clone, Copy)]
+struct LinkSpec {
+    link_table: &'static str,
+    link_column: &'static str,
+    value_table: &'static str,
+    value_column: &'static str,
+    /// Whether the link table has an `item_order` column recording the value order.
+    ordered: bool,
+}
+
+const TAGS: LinkSpec = LinkSpec {
+    link_table: "books_tags_link",
+    link_column: "tag",
+    value_table: "tags",
+    value_column: "name",
+    ordered: false,
+};
+const SERIES: LinkSpec = LinkSpec {
+    link_table: "books_series_link",
+    link_column: "series",
+    value_table: "series",
+    value_column: "name",
+    ordered: false,
+};
+const PUBLISHERS: LinkSpec = LinkSpec {
+    link_table: "books_publishers_link",
+    link_column: "publisher",
+    value_table: "publishers",
+    value_column: "name",
+    ordered: false,
+};
+const RATINGS: LinkSpec = LinkSpec {
+    link_table: "books_ratings_link",
+    link_column: "rating",
+    value_table: "ratings",
+    value_column: "rating",
+    ordered: false,
+};
+const LANGUAGES: LinkSpec = LinkSpec {
+    link_table: "books_languages_link",
+    link_column: "lang_code",
+    value_table: "languages",
+    value_column: "lang_code",
+    ordered: true,
+};
 
 impl CalibreLibrary {
     /// Change a book's title. The title sort is updated by the library's own trigger.
@@ -28,25 +85,19 @@ impl CalibreLibrary {
     /// Returns [`LibraryError::ReadOnly`], [`LibraryError::BookNotFound`], or
     /// [`LibraryError::Database`].
     pub fn set_title(&mut self, book: BookId, title: &str) -> Result<(), LibraryError> {
-        self.ensure_writable()?;
         let title = non_empty_or_unknown(title.trim());
-        let transaction = self.conn.transaction()?;
-        let changed = transaction.execute(
-            "UPDATE books SET title = ?1 WHERE id = ?2",
-            params![title, book],
-        )?;
-        if changed == 0 {
-            return Err(LibraryError::BookNotFound(book));
-        }
-        mark_dirty(&transaction, book)?;
-        transaction.commit()?;
-        Ok(())
+        self.change_book(book, |transaction| {
+            transaction.execute(
+                "UPDATE books SET title = ?1 WHERE id = ?2",
+                params![title, book],
+            )?;
+            Ok(())
+        })
     }
 
     /// Replace a book's authors and recompute its author sort.
     ///
     /// Authors are matched to existing ones by name, ignoring ASCII case, as the database does.
-    /// Authors left without any book are removed.
     ///
     /// # Arguments
     ///
@@ -59,97 +110,362 @@ impl CalibreLibrary {
     /// Returns [`LibraryError::ReadOnly`], [`LibraryError::BookNotFound`], or
     /// [`LibraryError::Database`].
     pub fn set_authors(&mut self, book: BookId, names: &[&str]) -> Result<(), LibraryError> {
-        self.ensure_writable()?;
         let mut names = unique_names(names);
         if names.is_empty() {
             names.push(UNKNOWN);
         }
-        let transaction = self.conn.transaction()?;
-        ensure_book_exists(&transaction, book)?;
+        self.change_book(book, |transaction| {
+            let previous: Vec<AuthorId> =
+                linked_ids(transaction, "books_authors_link", "author", book)?;
+            transaction.execute("DELETE FROM books_authors_link WHERE book = ?1", [book])?;
 
-        let previous: Vec<AuthorId> =
-            linked_ids(&transaction, "books_authors_link", "author", book)?;
-        transaction.execute("DELETE FROM books_authors_link WHERE book = ?1", [book])?;
-
-        let mut sorts = Vec::with_capacity(names.len());
-        for name in names {
-            let stored_name = author_name_to_db(name);
-            transaction
-                .prepare_cached(
-                    "INSERT INTO authors(name, sort) VALUES (?1, ?2) ON CONFLICT(name) DO NOTHING",
-                )?
-                .execute(params![stored_name, author_sort(name)])?;
-            let (author, sort): (AuthorId, Option<String>) = transaction
-                .prepare_cached("SELECT id, sort FROM authors WHERE name = ?1")?
-                .query_row([&stored_name], |row| Ok((row.get(0)?, row.get(1)?)))?;
-            transaction
-                .prepare_cached("INSERT INTO books_authors_link(book, author) VALUES (?1, ?2)")?
-                .execute(params![book, author])?;
-            sorts.push(sort.unwrap_or_else(|| author_sort(name).into_owned()));
-        }
-        transaction.execute(
-            "UPDATE books SET author_sort = ?1 WHERE id = ?2",
-            params![join_author_sorts(sorts.iter().map(String::as_str)), book],
-        )?;
-
-        for author in previous {
-            transaction
-                .prepare_cached(
-                    "DELETE FROM authors WHERE id = ?1 \
-                     AND NOT EXISTS (SELECT 1 FROM books_authors_link WHERE author = ?1)",
-                )?
-                .execute([author])?;
-        }
-        mark_dirty(&transaction, book)?;
-        transaction.commit()?;
-        Ok(())
+            let mut sorts = Vec::with_capacity(names.len());
+            for name in &names {
+                let stored_name = author_name_to_db(name);
+                transaction
+                    .prepare_cached(
+                        "INSERT INTO authors(name, sort) VALUES (?1, ?2) \
+                         ON CONFLICT(name) DO NOTHING",
+                    )?
+                    .execute(params![stored_name, author_sort(name)])?;
+                let (author, sort): (AuthorId, Option<String>) = transaction
+                    .prepare_cached("SELECT id, sort FROM authors WHERE name = ?1")?
+                    .query_row([&stored_name], |row| Ok((row.get(0)?, row.get(1)?)))?;
+                transaction
+                    .prepare_cached("INSERT INTO books_authors_link(book, author) VALUES (?1, ?2)")?
+                    .execute(params![book, author])?;
+                sorts.push(sort.unwrap_or_else(|| author_sort(name).into_owned()));
+            }
+            transaction.execute(
+                "UPDATE books SET author_sort = ?1 WHERE id = ?2",
+                params![join_author_sorts(sorts.iter().map(String::as_str)), book],
+            )?;
+            delete_orphans(
+                transaction,
+                "authors",
+                "books_authors_link",
+                "author",
+                &previous,
+            )?;
+            Ok(())
+        })
     }
 
     /// Replace a book's tags.
     ///
-    /// Tags are matched to existing ones by name, ignoring ASCII case. Tags left without any book
-    /// are removed.
-    ///
     /// # Arguments
     ///
     /// * `book` - The book to change.
-    /// * `tags` - The new tags. Blank and repeated tags are skipped; an empty list removes all.
+    /// * `tags` - The new tags. Blank and repeated tags (ignoring ASCII case) are skipped; an
+    ///   empty list removes all tags.
     ///
     /// # Errors
     ///
     /// Returns [`LibraryError::ReadOnly`], [`LibraryError::BookNotFound`], or
     /// [`LibraryError::Database`].
     pub fn set_tags(&mut self, book: BookId, tags: &[&str]) -> Result<(), LibraryError> {
-        self.ensure_writable()?;
         let tags = unique_names(tags);
-        let transaction = self.conn.transaction()?;
-        ensure_book_exists(&transaction, book)?;
+        self.change_book(book, |transaction| {
+            replace_links(transaction, book, TAGS, &tags)
+        })
+    }
 
-        let previous: Vec<i64> = linked_ids(&transaction, "books_tags_link", "tag", book)?;
-        transaction.execute("DELETE FROM books_tags_link WHERE book = ?1", [book])?;
-        for tag in tags {
-            transaction
-                .prepare_cached("INSERT INTO tags(name) VALUES (?1) ON CONFLICT(name) DO NOTHING")?
-                .execute([tag])?;
-            transaction
-                .prepare_cached(
-                    "INSERT INTO books_tags_link(book, tag) \
-                     SELECT ?1, id FROM tags WHERE name = ?2",
-                )?
-                .execute(params![book, tag])?;
+    /// Put a book in a series, or take it out of its series.
+    ///
+    /// Taking a book out of a series keeps its series index, as Calibre does.
+    ///
+    /// # Arguments
+    ///
+    /// * `book` - The book to change.
+    /// * `series` - The series name, or `None` (or a blank name) for no series.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LibraryError::ReadOnly`], [`LibraryError::BookNotFound`], or
+    /// [`LibraryError::Database`].
+    pub fn set_series(&mut self, book: BookId, series: Option<&str>) -> Result<(), LibraryError> {
+        let series = non_blank(series);
+        self.change_book(book, |transaction| {
+            replace_links(transaction, book, SERIES, series.as_slice())
+        })
+    }
+
+    /// Set a book's position in its series.
+    ///
+    /// # Arguments
+    ///
+    /// * `book` - The book to change.
+    /// * `index` - The position; fractional values such as 1.5 are allowed.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LibraryError::ReadOnly`], [`LibraryError::BookNotFound`], or
+    /// [`LibraryError::Database`].
+    pub fn set_series_index(&mut self, book: BookId, index: f64) -> Result<(), LibraryError> {
+        self.change_book(book, |transaction| {
+            transaction.execute(
+                "UPDATE books SET series_index = ?1 WHERE id = ?2",
+                params![index, book],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// Set or clear a book's publisher.
+    ///
+    /// # Arguments
+    ///
+    /// * `book` - The book to change.
+    /// * `publisher` - The publisher name, or `None` (or a blank name) for none.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LibraryError::ReadOnly`], [`LibraryError::BookNotFound`], or
+    /// [`LibraryError::Database`].
+    pub fn set_publisher(
+        &mut self,
+        book: BookId,
+        publisher: Option<&str>,
+    ) -> Result<(), LibraryError> {
+        let publisher = non_blank(publisher);
+        self.change_book(book, |transaction| {
+            replace_links(transaction, book, PUBLISHERS, publisher.as_slice())
+        })
+    }
+
+    /// Set or clear a book's rating.
+    ///
+    /// # Arguments
+    ///
+    /// * `book` - The book to change.
+    /// * `rating` - The rating, or `None` for unrated. A rating of zero half-stars also clears
+    ///   it, as in Calibre.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LibraryError::ReadOnly`], [`LibraryError::BookNotFound`], or
+    /// [`LibraryError::Database`].
+    pub fn set_rating(&mut self, book: BookId, rating: Option<Rating>) -> Result<(), LibraryError> {
+        let half_stars = rating
+            .map(Rating::half_stars)
+            .filter(|&half_stars| half_stars > 0);
+        self.change_book(book, |transaction| {
+            replace_links(transaction, book, RATINGS, half_stars.as_slice())
+        })
+    }
+
+    /// Replace a book's languages.
+    ///
+    /// # Arguments
+    ///
+    /// * `book` - The book to change.
+    /// * `codes` - ISO 639 codes such as `"eng"`, primary language first. Codes are trimmed and
+    ///   lower-cased; blank and repeated codes are skipped.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LibraryError::ReadOnly`], [`LibraryError::BookNotFound`], or
+    /// [`LibraryError::Database`].
+    pub fn set_languages(&mut self, book: BookId, codes: &[&str]) -> Result<(), LibraryError> {
+        let mut lowered: Vec<String> = Vec::with_capacity(codes.len());
+        for code in codes.iter().map(|code| code.trim().to_ascii_lowercase()) {
+            if !code.is_empty() && !lowered.contains(&code) {
+                lowered.push(code);
+            }
         }
-        for tag in previous {
-            transaction
-                .prepare_cached(
-                    "DELETE FROM tags WHERE id = ?1 \
-                     AND NOT EXISTS (SELECT 1 FROM books_tags_link WHERE tag = ?1)",
-                )?
-                .execute([tag])?;
-        }
+        self.change_book(book, |transaction| {
+            replace_links(transaction, book, LANGUAGES, &lowered)
+        })
+    }
+
+    /// Replace a book's external identifiers (ISBN, ASIN, ...).
+    ///
+    /// # Arguments
+    ///
+    /// * `book` - The book to change.
+    /// * `identifiers` - `(scheme, value)` pairs such as `("isbn", "9780441013593")`. Schemes are
+    ///   lower-cased with `:` and `,` removed, as Calibre requires; pairs with a blank scheme or
+    ///   value are skipped, and a repeated scheme keeps its last value.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LibraryError::ReadOnly`], [`LibraryError::BookNotFound`], or
+    /// [`LibraryError::Database`].
+    pub fn set_identifiers(
+        &mut self,
+        book: BookId,
+        identifiers: &[(&str, &str)],
+    ) -> Result<(), LibraryError> {
+        self.change_book(book, |transaction| {
+            transaction.execute("DELETE FROM identifiers WHERE book = ?1", [book])?;
+            for (scheme, value) in identifiers {
+                let scheme: String = scheme
+                    .trim()
+                    .chars()
+                    .filter(|character| !matches!(character, ':' | ','))
+                    .flat_map(char::to_lowercase)
+                    .collect();
+                let value = value.trim();
+                if scheme.is_empty() || value.is_empty() {
+                    continue;
+                }
+                transaction
+                    .prepare_cached(
+                        "INSERT OR REPLACE INTO identifiers(book, type, val) VALUES (?1, ?2, ?3)",
+                    )?
+                    .execute(params![book, scheme, value])?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Set or clear a book's description.
+    ///
+    /// # Arguments
+    ///
+    /// * `book` - The book to change.
+    /// * `comments` - The description (usually HTML), or `None` (or blank text) to remove it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LibraryError::ReadOnly`], [`LibraryError::BookNotFound`], or
+    /// [`LibraryError::Database`].
+    pub fn set_comments(
+        &mut self,
+        book: BookId,
+        comments: Option<&str>,
+    ) -> Result<(), LibraryError> {
+        let comments = comments.filter(|text| !text.trim().is_empty());
+        self.change_book(book, |transaction| {
+            match comments {
+                Some(text) => transaction.execute(
+                    "INSERT INTO comments(book, text) VALUES (?1, ?2) \
+                     ON CONFLICT(book) DO UPDATE SET text = excluded.text",
+                    params![book, text],
+                )?,
+                None => transaction.execute("DELETE FROM comments WHERE book = ?1", [book])?,
+            };
+            Ok(())
+        })
+    }
+
+    /// Set or clear a book's publication date.
+    ///
+    /// # Arguments
+    ///
+    /// * `book` - The book to change.
+    /// * `published` - The date, or `None`, which is stored as Calibre's "undefined date".
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LibraryError::ReadOnly`], [`LibraryError::BookNotFound`], or
+    /// [`LibraryError::Database`].
+    pub fn set_published(
+        &mut self,
+        book: BookId,
+        published: Option<Timestamp>,
+    ) -> Result<(), LibraryError> {
+        let text = published.map_or_else(|| UNDEFINED_DATE_TEXT.to_owned(), format_timestamp);
+        self.change_book(book, |transaction| {
+            transaction.execute(
+                "UPDATE books SET pubdate = ?1 WHERE id = ?2",
+                params![text, book],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// Run `apply` on `book` inside one transaction, then mark the book dirty and commit.
+    ///
+    /// Shared by every setter: checks the library is writable and the book exists first, and
+    /// rolls everything back if any step fails (the transaction is dropped without commit).
+    fn change_book(
+        &mut self,
+        book: BookId,
+        apply: impl FnOnce(&Transaction<'_>) -> rusqlite::Result<()>,
+    ) -> Result<(), LibraryError> {
+        self.ensure_writable()?;
+        let transaction = self.conn.transaction()?;
+        transaction
+            .prepare_cached("SELECT 1 FROM books WHERE id = ?1")?
+            .query_row([book], |_row| Ok(()))
+            .optional()?
+            .ok_or(LibraryError::BookNotFound(book))?;
+        apply(&transaction)?;
         mark_dirty(&transaction, book)?;
         transaction.commit()?;
         Ok(())
     }
+}
+
+/// Link `book` to exactly `values` (in order), creating values that do not exist yet and
+/// deleting previously linked values that no book uses any more.
+fn replace_links<V: ToSql>(
+    transaction: &Transaction<'_>,
+    book: BookId,
+    spec: LinkSpec,
+    values: &[V],
+) -> rusqlite::Result<()> {
+    let LinkSpec {
+        link_table,
+        link_column,
+        value_table,
+        value_column,
+        ordered,
+    } = spec;
+    let previous: Vec<i64> = linked_ids(transaction, link_table, link_column, book)?;
+    transaction
+        .prepare_cached(&format!("DELETE FROM {link_table} WHERE book = ?1"))?
+        .execute([book])?;
+
+    if !values.is_empty() {
+        let mut insert_value = transaction.prepare_cached(&format!(
+            "INSERT INTO {value_table}({value_column}) VALUES (?1) \
+             ON CONFLICT({value_column}) DO NOTHING"
+        ))?;
+        let mut insert_link = transaction.prepare_cached(&if ordered {
+            format!(
+                "INSERT INTO {link_table}(book, {link_column}, item_order) \
+                 SELECT ?1, id, ?3 FROM {value_table} WHERE {value_column} = ?2"
+            )
+        } else {
+            format!(
+                "INSERT INTO {link_table}(book, {link_column}) \
+                 SELECT ?1, id FROM {value_table} WHERE {value_column} = ?2"
+            )
+        })?;
+        for (position, value) in values.iter().enumerate() {
+            insert_value.execute([value])?;
+            if ordered {
+                let order = i64::try_from(position).unwrap_or(i64::MAX);
+                insert_link.execute(params![book, value, order])?;
+            } else {
+                insert_link.execute(params![book, value])?;
+            }
+        }
+    }
+    delete_orphans(transaction, value_table, link_table, link_column, &previous)
+}
+
+/// Delete each of `candidates` from `value_table` unless some book still links to it.
+fn delete_orphans<T: ToSql>(
+    transaction: &Transaction<'_>,
+    value_table: &str,
+    link_table: &str,
+    link_column: &str,
+    candidates: &[T],
+) -> rusqlite::Result<()> {
+    if candidates.is_empty() {
+        return Ok(());
+    }
+    let mut delete = transaction.prepare_cached(&format!(
+        "DELETE FROM {value_table} WHERE id = ?1 \
+         AND NOT EXISTS (SELECT 1 FROM {link_table} WHERE {link_column} = ?1)"
+    ))?;
+    for candidate in candidates {
+        delete.execute([candidate])?;
+    }
+    Ok(())
 }
 
 /// Record that a book's metadata changed, the way Calibre does: bump `last_modified` and queue
@@ -164,19 +480,8 @@ fn mark_dirty(transaction: &Transaction<'_>, book: BookId) -> rusqlite::Result<(
     Ok(())
 }
 
-/// Fail with [`LibraryError::BookNotFound`] unless `book` exists.
-fn ensure_book_exists(transaction: &Transaction<'_>, book: BookId) -> Result<(), LibraryError> {
-    transaction
-        .prepare_cached("SELECT 1 FROM books WHERE id = ?1")?
-        .query_row([book], |_row| Ok(()))
-        .optional()?
-        .ok_or(LibraryError::BookNotFound(book))
-}
-
 /// Ids linked to `book` through a `books_*_link` table.
-///
-/// `table` and `column` are compile-time constants from this module, never user input.
-fn linked_ids<T: rusqlite::types::FromSql>(
+fn linked_ids<T: FromSql>(
     transaction: &Transaction<'_>,
     table: &str,
     column: &str,
@@ -191,6 +496,11 @@ fn linked_ids<T: rusqlite::types::FromSql>(
 /// `text`, or "Unknown" when it is empty.
 const fn non_empty_or_unknown(text: &str) -> &str {
     if text.is_empty() { UNKNOWN } else { text }
+}
+
+/// The trimmed text, or `None` when it is missing or blank.
+fn non_blank(text: Option<&str>) -> Option<&str> {
+    text.map(str::trim).filter(|text| !text.is_empty())
 }
 
 /// Trim names and drop blanks and repeats (ignoring ASCII case, like SQLite's `NOCASE`),
@@ -210,6 +520,7 @@ mod tests {
     use super::*;
     use crate::library::calibre::OpenMode;
     use crate::library::calibre::test_support::empty_library;
+    use crate::library::model::Book;
 
     fn library_with_book(title: &str) -> (CalibreLibrary, BookId) {
         let library = empty_library();
@@ -224,7 +535,7 @@ mod tests {
         (library, id)
     }
 
-    fn only_book(library: &CalibreLibrary) -> crate::library::model::Book {
+    fn only_book(library: &CalibreLibrary) -> Book {
         library
             .books()
             .expect("books load")
@@ -351,6 +662,123 @@ mod tests {
 
         assert!(result.is_err());
         assert_eq!(count(&library, "tags"), 0);
+    }
+
+    #[test]
+    fn series_set_sorts_and_clears_keeping_index() -> Result<(), LibraryError> {
+        let (mut library, id) = library_with_book("The Two Towers");
+
+        library.set_series(id, Some(" The Lord of the Rings "))?;
+        library.set_series_index(id, 2.5)?;
+        let sort: String = library
+            .conn
+            .query_row("SELECT sort FROM series", [], |row| row.get(0))?;
+        let series = only_book(&library).series.expect("in a series");
+        library.set_series(id, None)?;
+
+        assert_eq!(
+            (series.name.as_str(), series.index),
+            ("The Lord of the Rings", 2.5)
+        );
+        assert_eq!(sort, "Lord of the Rings, The");
+        assert_eq!(only_book(&library).series, None);
+        assert_eq!(count(&library, "series"), 0);
+        let index: f64 = library
+            .conn
+            .query_row("SELECT series_index FROM books", [], |row| row.get(0))?;
+        assert!((index - 2.5).abs() < f64::EPSILON);
+        Ok(())
+    }
+
+    #[test]
+    fn publisher_set_and_cleared() -> Result<(), LibraryError> {
+        let (mut library, id) = library_with_book("Dune");
+
+        library.set_publisher(id, Some("Ace"))?;
+        let set = only_book(&library).publisher;
+        library.set_publisher(id, Some("  "))?;
+
+        assert_eq!(set.as_deref(), Some("Ace"));
+        assert_eq!(only_book(&library).publisher, None);
+        assert_eq!(count(&library, "publishers"), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn rating_zero_clears_like_calibre() -> Result<(), LibraryError> {
+        let (mut library, id) = library_with_book("Dune");
+
+        library.set_rating(id, Rating::from_half_stars(6))?;
+        let set = only_book(&library).rating;
+        library.set_rating(id, Rating::from_half_stars(0))?;
+
+        assert_eq!(set.map(Rating::half_stars), Some(6));
+        assert_eq!(only_book(&library).rating, None);
+        assert_eq!(count(&library, "ratings"), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn languages_keep_order_and_lowercase() -> Result<(), LibraryError> {
+        let (mut library, id) = library_with_book("Dune");
+
+        library.set_languages(id, &["FRA", "eng", "fra", " "])?;
+
+        assert_eq!(only_book(&library).languages, ["fra", "eng"]);
+        Ok(())
+    }
+
+    #[test]
+    fn identifiers_are_normalized_and_replaced() -> Result<(), LibraryError> {
+        let (mut library, id) = library_with_book("Dune");
+        library.set_identifiers(id, &[("old", "1")])?;
+
+        library.set_identifiers(
+            id,
+            &[
+                ("ISBN:", " 978 "),
+                ("goodreads", "42"),
+                ("", "x"),
+                ("goodreads", "43"),
+            ],
+        )?;
+
+        let identifiers = only_book(&library).identifiers;
+        assert_eq!(identifiers.len(), 2);
+        assert_eq!(identifiers["isbn"], "978");
+        assert_eq!(identifiers["goodreads"], "43");
+        Ok(())
+    }
+
+    #[test]
+    fn comments_upsert_and_delete() -> Result<(), LibraryError> {
+        let (mut library, id) = library_with_book("Dune");
+
+        library.set_comments(id, Some("<p>First</p>"))?;
+        library.set_comments(id, Some("<p>Second</p>"))?;
+        let set = only_book(&library).comments;
+        library.set_comments(id, Some(""))?;
+
+        assert_eq!(set.as_deref(), Some("<p>Second</p>"));
+        assert_eq!(count(&library, "comments"), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn published_date_round_trips_and_clears_to_placeholder() -> Result<(), LibraryError> {
+        let (mut library, id) = library_with_book("The Hobbit");
+        let date: Timestamp = "1937-09-21T00:00:00Z".parse().expect("valid date");
+
+        library.set_published(id, Some(date))?;
+        let set = only_book(&library).published;
+        library.set_published(id, None)?;
+        let stored: String = library
+            .conn
+            .query_row("SELECT pubdate FROM books", [], |row| row.get(0))?;
+
+        assert_eq!(set, Some(date));
+        assert_eq!(stored, UNDEFINED_DATE_TEXT);
+        Ok(())
     }
 
     #[test]

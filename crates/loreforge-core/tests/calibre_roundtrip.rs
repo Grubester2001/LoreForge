@@ -13,6 +13,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use loreforge_core::library::calibre::{CalibreLibrary, DATABASE_FILE, OpenMode};
 use loreforge_core::library::ids::BookId;
+use loreforge_core::library::model::Rating;
 use serde_json::Value;
 
 /// Calibre refuses to run two `calibredb` processes at once, so these tests take turns.
@@ -106,6 +107,28 @@ fn calibre_reads_loreforge_changes() {
     library
         .set_tags(book, &["desert", "classic"])
         .expect("set tags");
+    library
+        .set_series(book, Some("Dune Saga"))
+        .expect("set series");
+    library.set_series_index(book, 1.5).expect("set index");
+    library
+        .set_publisher(book, Some("Ace"))
+        .expect("set publisher");
+    library
+        .set_rating(book, Rating::from_half_stars(8))
+        .expect("set rating");
+    library
+        .set_languages(book, &["eng", "fra"])
+        .expect("set languages");
+    library
+        .set_identifiers(book, &[("ISBN", "9780441013593")])
+        .expect("set identifiers");
+    library
+        .set_comments(book, Some("<p>Spice</p>"))
+        .expect("set comments");
+    library
+        .set_published(book, Some("1965-08-01T00:00:00Z".parse().expect("date")))
+        .expect("set published");
     drop(library);
 
     let listing = run_calibredb(
@@ -113,7 +136,8 @@ fn calibre_reads_loreforge_changes() {
         &[
             "list",
             "--fields",
-            "title,authors,author_sort,tags",
+            "title,authors,author_sort,tags,series,series_index,publisher,rating,languages,\
+             identifiers,comments,pubdate",
             "--for-machine",
         ],
     );
@@ -130,6 +154,14 @@ fn calibre_reads_loreforge_changes() {
         .collect();
     tags.sort_unstable();
     assert_eq!(tags, ["classic", "desert"]);
+    assert_eq!(calibre_book["series"], "Dune Saga");
+    assert_eq!(calibre_book["series_index"], 1.5);
+    assert_eq!(calibre_book["publisher"], "Ace");
+    assert_eq!(calibre_book["rating"], 8);
+    assert_eq!(calibre_book["languages"], serde_json::json!(["eng", "fra"]));
+    assert_eq!(calibre_book["identifiers"]["isbn"], "9780441013593");
+    assert_eq!(calibre_book["comments"], "<p>Spice</p>");
+    assert_eq!(calibre_book["pubdate"], "1965-08-01T00:00:00+00:00");
 
     // Problems are printed one CSV line each; the only other output is a progress message.
     let report = run_calibredb(&root, &["check_library", "--csv"]);

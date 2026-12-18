@@ -5,7 +5,7 @@ LoreForge is a native e-book and audiobook library manager written in Rust, insp
 audiobooks as first-class books: same library, same metadata, same devices.
 
 **Status:** Phase 1 (library core) in progress. `loreforge-core` can read Calibre libraries and
-edit titles, authors and tags; the desktop app does not show a library yet. The roadmap and
+edit every standard metadata field; the desktop app does not show a library yet. The roadmap and
 checklist live in the shared LoreForge Roadmap & Checklist document.
 
 ## Platforms

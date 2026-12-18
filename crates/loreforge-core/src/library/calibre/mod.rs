@@ -38,6 +38,9 @@ const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 /// Calibre's placeholder for "no date": any year at or before this is treated as unset.
 const UNDEFINED_DATE_YEAR: i16 = 101;
 
+/// How Calibre stores an unset date.
+const UNDEFINED_DATE_TEXT: &str = "0101-01-01 00:00:00+00:00";
+
 /// How a library should be opened.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum OpenMode {
@@ -332,7 +335,7 @@ mod tests {
 
     #[test]
     fn undefined_date_placeholder_is_none() {
-        assert_eq!(parse_timestamp("0101-01-01 00:00:00+00:00"), None);
+        assert_eq!(parse_timestamp(UNDEFINED_DATE_TEXT), None);
         assert_eq!(parse_timestamp("not a date"), None);
     }
 }

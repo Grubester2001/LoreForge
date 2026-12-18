@@ -10,9 +10,12 @@ All notable changes to LoreForge are recorded here. The format follows
 
 - Calibre library access in `loreforge-core`: open a library read-write or read-only (newer
   schemas fall back to read-only), load every book with its authors, tags, series, publisher,
-  rating, languages, identifiers, description and files, and change titles, authors and tags.
+  rating, languages, identifiers, description and files, and change every one of those standard
+  fields (title, authors, tags, series and index, publisher, rating, languages, identifiers,
+  description, publication date).
   Changes follow Calibre's conventions (journal mode untouched, `metadata_dirtied` and
-  `last_modified` updated, commas in author names stored as `|`, unused authors and tags removed).
+  `last_modified` updated, commas in author names stored as `|`, values no book uses any more
+  removed, a zero rating treated as unrated).
 - Calibre-compatible title and author sort keys, checked against Calibre 9.20's output.
 - Typed ids (`BookId`, `AuthorId`, `SeriesId`) and the `Book` record.
 - Opt-in round-trip tests against a real Calibre install (`LOREFORGE_CALIBREDB`), and a benchmark
