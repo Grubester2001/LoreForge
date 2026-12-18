@@ -73,6 +73,17 @@ LOREFORGE_CALIBREDB="C:/Program Files/Calibre2/calibredb.exe" \
 
 Calibre allows only one of its programs to use a library at a time, so close Calibre first.
 
+To also check a real library of your own, set `LOREFORGE_REAL_LIBRARY` to its folder. The test
+works on a temporary copy and never changes the library itself. It confirms that opening and
+reading change nothing, that every book reads as Calibre shows it, and that LoreForge's
+`metadata.opf` backups match Calibre's:
+
+```sh
+LOREFORGE_CALIBREDB="C:/Program Files/Calibre2/calibredb.exe" \
+LOREFORGE_REAL_LIBRARY="C:/Users/me/Calibre Library" \
+    cargo test -p loreforge-core --test calibre_roundtrip -- --ignored real_library
+```
+
 ### Layout
 
 | Path | Contents |

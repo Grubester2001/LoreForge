@@ -67,6 +67,10 @@ All notable changes to LoreForge are recorded here. The format follows
 - Typed ids (`BookId`, `AuthorId`, `SeriesId`) and the `Book` record.
 - Opt-in round-trip tests against a real Calibre install (`LOREFORGE_CALIBREDB`), and benchmarks
   on a 100,000-book library (loading, duplicate checks, search).
+- Phase 1 exit check (`LOREFORGE_REAL_LIBRARY`): on a copy of a real library, opening and
+  reading leave every file byte-for-byte unchanged, every book reads as `calibredb list` shows
+  it, LoreForge's backups match Calibre's line for line, nothing else in the database changes,
+  and `check_library` stays clean.
 - Cargo workspace with `loreforge-core` (library) and `loreforge-gui` (desktop app) crates,
   pinned toolchain, and shared lint settings.
 - Desktop window with Dark (default), Light, Dark Blue and Gray themes, and Ctrl + scroll-wheel

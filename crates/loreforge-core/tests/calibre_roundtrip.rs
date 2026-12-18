@@ -819,3 +819,203 @@ fn calibre_listing(library: &Path) -> Value {
     );
     serde_json::from_str(&listing).expect("calibredb prints JSON")
 }
+
+/// Phase 1 exit check on a real library, which is copied first and never touched itself: open
+/// it, read and search every book, then back every book up, and confirm that nothing else
+/// changes, that every book reads as Calibre shows it and that the backups match Calibre's.
+#[test]
+#[ignore = "needs Calibre and a real library: set LOREFORGE_CALIBREDB and LOREFORGE_REAL_LIBRARY"]
+fn real_library_round_trips_unchanged() {
+    let _turn = calibre_turn();
+    let source = std::env::var_os("LOREFORGE_REAL_LIBRARY")
+        .map(PathBuf::from)
+        .expect("LOREFORGE_REAL_LIBRARY names a Calibre library folder");
+    let folder = tempfile::tempdir().expect("temp dir");
+    let root = folder.path().join("lib");
+    copy_tree(&source, &root);
+    let before = file_hashes(&root);
+
+    let library = CalibreLibrary::open(&root, OpenMode::ReadWrite)
+        .expect("open library")
+        .with_data_dir(folder.path().join("data"));
+    let books = library.books().expect("load books");
+    for book in &books {
+        assert_eq!(&library.book(book.id).expect("load one book"), book);
+    }
+    let definitions = library.search_definitions().expect("read definitions");
+    let context = SearchContext::now();
+    for query in [
+        "",
+        "a",
+        "tags:true",
+        "rating:>2",
+        "pubdate:>2000",
+        "formats:epub",
+    ] {
+        let parsed = Query::parse_with(query, &definitions).expect("valid query");
+        let _ = search(&books, &parsed, &context);
+    }
+    drop(library);
+    assert_eq!(file_hashes(&root), before, "reading changed the library");
+
+    let listing = calibre_listing(&root);
+    let listing = listing.as_array().expect("listing array");
+    assert_eq!(listing.len(), books.len());
+    for (calibre_book, book) in listing.iter().zip(&books) {
+        assert_eq!(&as_calibre_lists(book), calibre_book, "book {}", book.id);
+    }
+
+    // Calibre's own backups, then LoreForge's for every book, compared line by line.
+    run_calibredb(&root, &["backup_metadata", "--all"]);
+    let calibre_backups = backups(&root);
+    let database = database_dump(&root);
+    rusqlite::Connection::open(root.join(DATABASE_FILE))
+        .and_then(|conn| {
+            conn.execute(
+                "INSERT INTO metadata_dirtied(book) SELECT id FROM books",
+                [],
+            )
+        })
+        .expect("mark every book");
+    let mut library = CalibreLibrary::open(&root, OpenMode::ReadWrite)
+        .expect("reopen library")
+        .with_data_dir(folder.path().join("data"));
+    let summary = library.backup_metadata().expect("back up every book");
+    drop(library);
+
+    assert_eq!((summary.written, summary.failed), (books.len(), 0));
+    assert_eq!(backups(&root), calibre_backups);
+    assert_eq!(
+        database_dump(&root),
+        database,
+        "backups changed the database"
+    );
+    assert_check_library_clean(&root);
+}
+
+/// Copy a folder and everything in it.
+fn copy_tree(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).expect("create folder");
+    for entry in std::fs::read_dir(from).expect("list folder") {
+        let entry = entry.expect("folder entry");
+        let target = to.join(entry.file_name());
+        if entry.file_type().expect("entry type").is_dir() {
+            copy_tree(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), &target).expect("copy file");
+        }
+    }
+}
+
+/// A content hash of every file below `folder`, by relative path.
+fn file_hashes(folder: &Path) -> Vec<(PathBuf, blake3::Hash)> {
+    let mut hashes = Vec::new();
+    let mut pending = vec![folder.to_path_buf()];
+    while let Some(current) = pending.pop() {
+        for entry in std::fs::read_dir(&current).expect("list folder") {
+            let path = entry.expect("folder entry").path();
+            if path.is_dir() {
+                pending.push(path);
+            } else {
+                let relative = path
+                    .strip_prefix(folder)
+                    .expect("below folder")
+                    .to_path_buf();
+                hashes.push((relative, blake3::hash(&std::fs::read(&path).expect("read"))));
+            }
+        }
+    }
+    hashes.sort_unstable_by(|left, right| left.0.cmp(&right.0));
+    hashes
+}
+
+/// Every row of every table, as text, for comparing database contents rather than bytes.
+fn database_dump(library: &Path) -> Vec<String> {
+    let conn = rusqlite::Connection::open(library.join(DATABASE_FILE)).expect("open database");
+    let tables: Vec<String> = conn
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
+        .and_then(|mut statement| {
+            statement
+                .query_map([], |row| row.get(0))?
+                .collect::<rusqlite::Result<_>>()
+        })
+        .expect("list tables");
+    let mut rows = Vec::new();
+    for table in tables {
+        let mut statement = conn
+            .prepare(&format!("SELECT * FROM \"{table}\""))
+            .expect("valid query");
+        let columns = statement.column_count();
+        let mut table_rows: Vec<String> = statement
+            .query_map([], |row| {
+                (0..columns)
+                    .map(|column| {
+                        row.get::<_, rusqlite::types::Value>(column)
+                            .map(|value| format!("{value:?}"))
+                    })
+                    .collect::<rusqlite::Result<Vec<_>>>()
+                    .map(|values| format!("{table}: {}", values.join(", ")))
+            })
+            .expect("query runs")
+            .collect::<rusqlite::Result<_>>()
+            .expect("rows read");
+        table_rows.sort_unstable();
+        rows.extend(table_rows);
+    }
+    rows
+}
+
+/// Every book's `metadata.opf` by book folder, without the line naming the program that wrote
+/// it.
+fn backups(library: &Path) -> Vec<(PathBuf, String)> {
+    let mut found: Vec<(PathBuf, String)> = file_hashes(library)
+        .into_iter()
+        .filter(|(path, _)| path.file_name().is_some_and(|name| name == OPF_FILE))
+        .map(|(path, _)| {
+            let text = std::fs::read_to_string(library.join(&path)).expect("read backup");
+            let text: Vec<&str> = text
+                .lines()
+                .filter(|line| !line.contains("opf:role=\"bkp\""))
+                .collect();
+            (path, text.join("\n"))
+        })
+        .collect();
+    found.sort_unstable();
+    found
+}
+
+/// A LoreForge book in the shape of a [`calibre_listing`] entry.
+fn as_calibre_lists(book: &loreforge_core::library::model::Book) -> Value {
+    let date = |time: Option<jiff::Timestamp>| {
+        time.map_or_else(
+            || "0101-01-01T00:00:00+00:00".to_owned(),
+            |time| time.strftime("%Y-%m-%dT%H:%M:%S+00:00").to_string(),
+        )
+    };
+    let mut entry = serde_json::json!({
+        "id": book.id.get(),
+        "title": book.title,
+        "authors": book.authors.iter().map(|author| author.name.as_str()).collect::<Vec<_>>().join(" & "),
+        "author_sort": book.author_sort,
+        "tags": book.tags,
+        "series_index": book.series.as_ref().map_or(1.0, |series| series.index),
+        "languages": book.languages,
+        "identifiers": book.identifiers,
+        "pubdate": date(book.published),
+        "uuid": book.uuid.map(|uuid| uuid.to_string()),
+    });
+    let fields = entry.as_object_mut().expect("object");
+    if let Some(series) = &book.series {
+        fields.insert("series".to_owned(), Value::from(series.name.as_str()));
+    }
+    if let Some(publisher) = &book.publisher {
+        fields.insert("publisher".to_owned(), Value::from(publisher.as_str()));
+    }
+    if let Some(rating) = book.rating {
+        fields.insert("rating".to_owned(), Value::from(rating.half_stars()));
+    }
+    if let Some(comments) = &book.comments {
+        fields.insert("comments".to_owned(), Value::from(comments.as_str()));
+    }
+    entry
+}
