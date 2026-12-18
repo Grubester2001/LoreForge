@@ -4,10 +4,10 @@ LoreForge is a native e-book and audiobook library manager written in Rust, insp
 [Calibre](https://calibre-ebook.com/). It aims to open existing Calibre libraries, and it treats
 audiobooks as first-class books: same library, same metadata, same devices.
 
-**Status:** Phase 1 (library core) in progress. `loreforge-core` can read Calibre libraries and
-edit every standard metadata field and custom column, keeping book folders and `metadata.opf` backups in step the
-way Calibre does, and add books with duplicate detection; the desktop app does not show a library
-yet. The roadmap and
+**Status:** Phase 1 (library core) in progress. `loreforge-core` can read Calibre libraries,
+edit every standard metadata field and custom column (keeping book folders and `metadata.opf`
+backups in step the way Calibre does), add books with duplicate detection, and search with
+Calibre's search language; the desktop app does not show a library yet. The roadmap and
 checklist live in the shared LoreForge Roadmap & Checklist document.
 
 ## Platforms

@@ -39,14 +39,21 @@ All notable changes to LoreForge are recorded here. The format follows
 - `import::scan_folder` finds books in a folder (optionally with subfolders), grouping files
   with the same name into one book with several formats; `import::guess_from_file_name` reads
   `Title - Author` file names like Calibre. Single-file audiobooks (M4B) are included.
+- Calibre-compatible search in `library::search`: `Query::parse` reads Calibre's search
+  language (words, `field:value`, `=exact`, `~regex`, `true`/`false`, `<`/`>` comparisons on
+  ratings, numbers, sizes and dates such as `today`, `10daysago` or `2024-03`, quoting, `and`,
+  `or`, `not` and parentheses) and `search` finds the matching books in parallel. Matching
+  ignores case and accents like Calibre, covers every standard field and custom column, and
+  returns the same books as `calibredb search` on the queries tested (verified against Calibre
+  9.20). Searching 100,000 books takes about 1 to 4 ms.
 - LoreForge-only data lives in a separate `loreforge.db` in the per-user data folder
   (`%LOCALAPPDATA%\LoreForge` on Windows, `~/.local/share/LoreForge` on Linux), keyed by the
   library's id, so Calibre's Check Library never sees an unknown file. It starts with a cache of
   file hashes for duplicate detection.
 - Calibre-compatible title and author sort keys, checked against Calibre 9.20's output.
 - Typed ids (`BookId`, `AuthorId`, `SeriesId`) and the `Book` record.
-- Opt-in round-trip tests against a real Calibre install (`LOREFORGE_CALIBREDB`), and a benchmark
-  that loads a 100,000-book library.
+- Opt-in round-trip tests against a real Calibre install (`LOREFORGE_CALIBREDB`), and benchmarks
+  on a 100,000-book library (loading, duplicate checks, search).
 - Cargo workspace with `loreforge-core` (library) and `loreforge-gui` (desktop app) crates,
   pinned toolchain, and shared lint settings.
 - Desktop window with Dark (default), Light, Dark Blue and Gray themes, and Ctrl + scroll-wheel

@@ -24,13 +24,17 @@ aho-corasick = "1"
 blake3 = { version = "1.8", features = ["mmap", "rayon"] }
 deunicode = "1"
 dirs = "7"
+isolang = "2"
 jiff = { version = "1", default-features = false, features = ["std"] }
+rayon = "1"
+regex = "1"
 rusqlite = { version = "0.44", features = ["bundled", "functions"] }
 serde = "1"
 serde_json = { version = "1", features = ["preserve_order"] }
 thiserror = "2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["env-filter", "fmt", "std"] }
+unicode-normalization = "0.1"
 uuid = { version = "1", features = ["v4"] }
 
 [dev-dependencies]

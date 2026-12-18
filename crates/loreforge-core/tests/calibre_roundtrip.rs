@@ -17,6 +17,7 @@ use loreforge_core::library::calibre::{
 use loreforge_core::library::ids::BookId;
 use loreforge_core::library::import::NewBook;
 use loreforge_core::library::model::{CustomValue, Rating};
+use loreforge_core::library::search::{Query, SearchContext, search};
 use serde_json::Value;
 
 /// Calibre refuses to run two `calibredb` processes at once, so these tests take turns.
@@ -380,6 +381,234 @@ fn custom_columns_round_trip_through_calibre() {
         restored.custom, custom,
         "every value, series index included"
     );
+}
+
+/// `calibredb add` options for the books the search comparison runs on.
+const SEARCH_BOOKS: &[&[&str]] = &[
+    &[
+        "-t",
+        "Dune",
+        "-a",
+        "Frank Herbert",
+        "-T",
+        "sf,classic",
+        "-s",
+        "Dune",
+        "-S",
+        "1",
+        "-l",
+        "eng",
+        "-I",
+        "isbn:9780441013593",
+    ],
+    &[
+        "-t",
+        "Dune Messiah",
+        "-a",
+        "Frank Herbert",
+        "-T",
+        "sf",
+        "-s",
+        "Dune",
+        "-S",
+        "2",
+        "-l",
+        "eng",
+    ],
+    &[
+        "-t",
+        "Émile",
+        "-a",
+        "Jean-Jacques Rousseau",
+        "-T",
+        "philosophy,Classic",
+        "-l",
+        "fra",
+    ],
+    &[
+        "-t",
+        "The Hobbit",
+        "-a",
+        "J. R. R. Tolkien",
+        "-T",
+        "fantasy,classic",
+        "-l",
+        "eng",
+    ],
+    &[
+        "-t",
+        "Good Omens",
+        "-a",
+        "Terry Pratchett & Neil Gaiman",
+        "-T",
+        "fantasy,humor",
+    ],
+    &["-t", "Untagged Thing", "-a", "Nobody"],
+];
+
+/// `calibredb` commands that give the search books ratings, dates and custom values.
+const SEARCH_EDITS: &[&[&str]] = &[
+    &[
+        "set_metadata",
+        "1",
+        "-f",
+        "rating:5",
+        "-f",
+        "publisher:Ace",
+        "-f",
+        "pubdate:1965-08-01",
+        "-f",
+        "comments:<p>Spice must flow</p>",
+    ],
+    &[
+        "set_metadata",
+        "2",
+        "-f",
+        "rating:3",
+        "-f",
+        "publisher:Ace",
+        "-f",
+        "pubdate:1969-01-01",
+    ],
+    &[
+        "set_metadata",
+        "4",
+        "-f",
+        "rating:4",
+        "-f",
+        "publisher:Allen & Unwin",
+        "-f",
+        "pubdate:1937-09-21",
+    ],
+    &["set_metadata", "5", "-f", "rating:1"],
+    &["add_custom_column", "read", "Read", "bool"],
+    &["add_custom_column", "pages", "Pages", "int"],
+    &["add_custom_column", "shelf", "Shelf", "text"],
+    &[
+        "add_custom_column",
+        "genre",
+        "Genre",
+        "text",
+        "--is-multiple",
+    ],
+    &["set_custom", "read", "1", "true"],
+    &["set_custom", "read", "2", "false"],
+    &["set_custom", "pages", "1", "412"],
+    &["set_custom", "genre", "1", "Space Opera,Desert"],
+];
+
+/// Queries whose results must match `calibredb search`.
+const SEARCH_QUERIES: &[&str] = &[
+    "dune",
+    "emile",
+    "émile",
+    "title:=dune",
+    "title:=emile",
+    "title:~^d.*h$",
+    "title:dune messiah",
+    "tags:classic",
+    "tags:=class",
+    "tags:true",
+    "tags:false",
+    "tags:fantasy.",
+    "not tags:sf",
+    "sf or fantasy",
+    "(sf or fantasy) and not classic",
+    "rating:5",
+    "rating:>3",
+    "rating:<2",
+    "rating:3",
+    "rating:false",
+    "series_index:1.0",
+    "series_index:>1",
+    "pubdate:1965",
+    "pubdate:1965-08",
+    "pubdate:>1960",
+    "pubdate:<1940-01-01",
+    "pubdate:false",
+    "date:today",
+    "date:<10daysago",
+    "authors:\"=frank herbert\"",
+    "authors:=frank herbert",
+    "Pratchett",
+    "\"good omens\"",
+    "publisher:\"allen & unwin\"",
+    "languages:french",
+    "languages:=en",
+    "languages:false",
+    "eng",
+    "fra",
+    "identifiers:isbn:978",
+    "identifiers:isbn",
+    "isbn:978",
+    "978",
+    "spice",
+    "formats:txt",
+    "id:>4",
+    "size:<1k",
+    "cover:false",
+    "#read:true",
+    "#read:false",
+    "#read:yes",
+    "#read:no",
+    "#pages:>400",
+    "#pages:true",
+    "#shelf:top",
+    "#shelf:=top",
+    "top",
+    "#genre:=desert",
+    "#genre:space",
+    "nosuchfield:x",
+];
+
+#[test]
+#[ignore = "needs Calibre: set LOREFORGE_CALIBREDB"]
+fn search_results_match_calibre() {
+    let _turn = calibre_turn();
+    let folder = tempfile::tempdir().expect("temp dir");
+    let root = folder.path().join("lib");
+    let source = folder.path().join("book.txt");
+    std::fs::write(&source, "text").expect("write sample book");
+    let source = source.to_str().expect("UTF-8 temp path");
+    for book in SEARCH_BOOKS {
+        let mut args = vec!["add", "--duplicates"];
+        args.extend_from_slice(book);
+        args.push(source);
+        run_calibredb(&root, &args);
+    }
+    for edit in SEARCH_EDITS {
+        run_calibredb(&root, edit);
+    }
+    run_calibredb(&root, &["set_custom", "shelf", "1", "Top Shelf"]);
+
+    let library = CalibreLibrary::open(&root, OpenMode::ReadOnly).expect("open library");
+    let loaded = library.books().expect("load books");
+    let context = SearchContext::now();
+    for query in SEARCH_QUERIES {
+        let parsed = Query::parse(query).unwrap_or_else(|error| panic!("{query}: {error}"));
+        let ours: Vec<i64> = search(&loaded, &parsed, &context)
+            .into_iter()
+            .map(BookId::get)
+            .collect();
+        assert_eq!(ours, calibre_search(&root, query), "{query}");
+    }
+}
+
+/// The ids `calibredb search` returns for `query` (none when it finds nothing).
+fn calibre_search(library: &Path, query: &str) -> Vec<i64> {
+    let output = Command::new(calibredb())
+        .args(["search", "--limit", "1000000", query, "--library-path"])
+        .arg(library)
+        .output()
+        .expect("calibredb runs");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let mut ids: Vec<i64> = stdout
+        .trim()
+        .split(',')
+        .filter_map(|id| id.trim().parse().ok())
+        .collect();
+    ids.sort_unstable();
+    ids
 }
 
 /// The rows an add writes, minus values that differ on every run (times and uuids).

@@ -4,8 +4,8 @@
 //! a rating, a language, an identifier, a description, a file, and values in two custom columns:
 //! a yes/no column and a multi-value text column) and measures opening it and
 //! loading every book (roadmap budget: under 2 seconds), and loading a single book, which every
-//! edit does to write the book's `metadata.opf` backup, and the duplicate check that runs before
-//! adding books.
+//! edit does to write the book's `metadata.opf` backup, the duplicate check that runs before
+//! adding books, and searching every book.
 //!
 //! Run with `cargo bench -p loreforge-core --bench library`.
 
@@ -19,6 +19,7 @@ use loreforge_core::library::calibre::{
 };
 use loreforge_core::library::ids::BookId;
 use loreforge_core::library::import::NewBook;
+use loreforge_core::library::search::{Query, SearchContext, search};
 use rusqlite::{Connection, params};
 
 const BOOK_COUNT: i64 = 100_000;
@@ -196,6 +197,22 @@ fn bench_load_library(c: &mut Criterion) {
     };
     let mut writable =
         CalibreLibrary::open(folder.path(), OpenMode::ReadWrite).expect("open library");
+    let books = library.books().expect("load books");
+    let context = SearchContext::now();
+    for (name, text) in [
+        ("search_word_all_fields", "author 1234"),
+        (
+            "search_fields_and_numbers",
+            r#"tags:"=tag 7" and rating:>=4 and not series:"=series 3""#,
+        ),
+        ("search_regex", "title:~^book 9+$"),
+    ] {
+        let query = Query::parse(text).expect("valid query");
+        group.bench_function(name, |b| {
+            b.iter(|| black_box(search(&books, &query, &context)));
+        });
+    }
+
     group.bench_function("duplicate_check_one_book", |b| {
         b.iter(|| {
             let outcomes = writable
