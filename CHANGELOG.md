@@ -193,6 +193,26 @@ All notable changes to LoreForge are recorded here. The format follows
   changed cover or thumbnail size is remade without any index file, and `refresh` deletes the
   thumbnails of books that are gone. Making 64 thumbnails of 1200 x 1800 covers takes about
   90 ms; checking that 64 are current takes about 0.6 ms.
+- Metadata download in the new `loreforge-sources` crate. `MetadataDownloader::identify` asks
+  every source at once, gives the others 30 seconds after the first answer, ranks each source's
+  matches and merges them the way Calibre does: by ISBN first, then by title and authors.
+  Fields are combined with Calibre's rules (shortest title and publisher, longest author list
+  and description, earliest date, all identifiers). Then come Calibre's last touches: title
+  case for English titles and tags, author capitals, NFC text and at most 20 tags.
+  `download_cover` takes the largest cover, preferring Google's.
+  Sources implement the `MetadataSource` trait over an `HttpClient`, so they can be tested
+  without the network. Built in:
+  - `google::Google` follows Calibre's Google Books source. It matches every field Calibre's
+    `fetch-ebook-metadata` returns, descriptions included, for ISBN, English and Russian
+    title/author searches (checked live against Calibre 9.20).
+  - `openlibrary::OpenLibrary` searches Open Library by ISBN or title and author, reads work
+    descriptions, and downloads covers by ISBN or edition.
+  - `text` reproduces Calibre's `titlecase`, author capitals and search words; checked against
+    Calibre's own functions on 32 titles and 20 author lists.
+  Identifying a book from 25 recorded matches across both sources takes about 0.75 ms.
+- `loreforge-formats` now exposes the helpers the sources use: `dates::parse_date`,
+  `values::language_code` and `check_isbn`, `entities::replace_entities` and the `tree` XML
+  reader.
 - `FormatError::Image` for images that cannot be decoded or re-encoded.
 - `FormatError::Unsupported` for format features LoreForge cannot handle.
 - Criterion benchmarks for PDF metadata: reading a 20 MB PDF with 2,000 pages takes about

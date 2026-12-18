@@ -21,7 +21,7 @@ pub(crate) type Name<'a> = (&'a str, &'a str);
 
 /// A node of the tree.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) enum Node {
+pub enum Node {
     /// An element.
     Element(Element),
     /// Character data (entities resolved, CDATA included), adjacent pieces merged.
@@ -32,7 +32,7 @@ pub(crate) enum Node {
 
 /// An element with its namespace resolved and its name as written.
 #[derive(Debug, Clone, PartialEq, Default)]
-pub(crate) struct Element {
+pub struct Element {
     /// The namespace, if any.
     pub(crate) namespace: Option<String>,
     /// The name without prefix.
@@ -57,13 +57,21 @@ impl Element {
         }
     }
 
+    /// The element's name without its prefix.
+    #[must_use]
+    pub fn local_name(&self) -> &str {
+        &self.local
+    }
+
     /// Whether this is the element `local` in namespace `namespace`.
-    pub(crate) fn is(&self, namespace: &str, local: &str) -> bool {
+    #[must_use]
+    pub fn is(&self, namespace: &str, local: &str) -> bool {
         self.local == local && self.namespace.as_deref() == Some(namespace)
     }
 
     /// The value of the attribute written as `name`.
-    pub(crate) fn attribute(&self, name: &str) -> Option<&str> {
+    #[must_use]
+    pub fn attribute(&self, name: &str) -> Option<&str> {
         self.attributes
             .iter()
             .find(|(key, _)| key == name)
@@ -71,7 +79,7 @@ impl Element {
     }
 
     /// The child elements in order.
-    pub(crate) fn elements(&self) -> impl Iterator<Item = &Element> {
+    pub fn elements(&self) -> impl Iterator<Item = &Element> {
         self.children.iter().filter_map(|child| match child {
             Node::Element(element) => Some(element),
             Node::Text(_) | Node::Other(_) => None,
@@ -79,7 +87,8 @@ impl Element {
     }
 
     /// The first text node directly inside, as `XPath`'s `text()[1]` finds it.
-    pub(crate) fn first_text(&self) -> Option<&str> {
+    #[must_use]
+    pub fn first_text(&self) -> Option<&str> {
         self.children.iter().find_map(|child| match child {
             Node::Text(text) => Some(text.as_str()),
             Node::Element(_) | Node::Other(_) => None,
@@ -133,7 +142,7 @@ impl Element {
     }
 
     /// Every text node directly inside, in order.
-    pub(crate) fn texts(&self) -> impl Iterator<Item = &str> {
+    pub fn texts(&self) -> impl Iterator<Item = &str> {
         self.children.iter().filter_map(|child| match child {
             Node::Text(text) => Some(text.as_str()),
             Node::Element(_) | Node::Other(_) => None,
@@ -141,7 +150,7 @@ impl Element {
     }
 
     /// All the text inside, at any depth, as lxml's text serialization gives it.
-    pub(crate) fn text_content(&self, out: &mut String) {
+    pub fn text_content(&self, out: &mut String) {
         for child in &self.children {
             match child {
                 Node::Text(text) => out.push_str(text),
@@ -284,11 +293,19 @@ impl Element {
 
 /// A whole document's root element and its place in the text.
 #[derive(Debug)]
-pub(crate) struct Root {
+pub struct Root {
     /// The root element with everything in it.
     pub(crate) element: Element,
     /// Where the root element starts and ends in the text.
     pub(crate) range: Range<usize>,
+}
+
+impl Root {
+    /// The root element with everything in it.
+    #[must_use]
+    pub const fn element(&self) -> &Element {
+        &self.element
+    }
 }
 
 /// Parse the root element of `text` and everything in it.
@@ -296,7 +313,7 @@ pub(crate) struct Root {
 /// # Errors
 ///
 /// [`FormatError::Xml`], naming `document`, if the text is not well formed or has no root.
-pub(crate) fn parse_root(text: &str, document: &'static str) -> Result<Root, FormatError> {
+pub fn parse_root(text: &str, document: &'static str) -> Result<Root, FormatError> {
     let mut reader = NsReader::from_str(text);
     loop {
         let start = position(&reader);

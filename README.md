@@ -13,7 +13,8 @@ reads and writes the metadata embedded in EPUB, PDF, MOBI, AZW3, CBZ, FB2, DOCX,
 files, and reads CBR comics and the metadata Calibre finds in plain TXT and HTML books. It also
 extracts the cover image of EPUB, MOBI, AZW3, CBZ, FB2, DOCX, TXTZ and HTMLZ books, choosing the
 same picture Calibre does, draws covers for books without one, and keeps a folder of cover
-thumbnails, made in parallel. The desktop app does not show a library yet. The roadmap and checklist live in the shared LoreForge Roadmap & Checklist document.
+thumbnails, made in parallel. `loreforge-sources` downloads metadata and covers from Google
+Books and Open Library, ranking and merging the matches the way Calibre does. The desktop app does not show a library yet. The roadmap and checklist live in the shared LoreForge Roadmap & Checklist document.
 
 ## Platforms
 
@@ -103,12 +104,24 @@ LOREFORGE_REAL_BOOKS="C:/Users/me/Books" \
         --test calibre_docx --test calibre_txt_html --test calibre_covers -- --ignored
 ```
 
+The metadata download tests compare title case and search words with Calibre's own functions
+(through `calibre-debug`, found next to `calibredb`), and compare what LoreForge downloads from
+Google Books with what Calibre's `fetch-ebook-metadata` downloads for the same searches. The
+last test and `live_sources` need the network:
+
+```sh
+LOREFORGE_CALIBREDB="C:/Program Files/Calibre2/calibredb.exe" \
+    cargo test -p loreforge-sources --test calibre_text --test calibre_google \
+        --test live_sources -- --ignored
+```
+
 ### Layout
 
 | Path | Contents |
 | --- | --- |
 | `crates/loreforge-core` | Shared library: Calibre library access, sort rules, logging |
 | `crates/loreforge-formats` | Metadata embedded in book files (EPUB, PDF, MOBI/AZW3, CBZ/CBR, FB2, DOCX, TXT/TXTZ, HTML/HTMLZ) |
+| `crates/loreforge-sources` | Metadata and cover download (Google Books, Open Library) through pluggable sources |
 | `apps/loreforge-gui` | Desktop app (`egui`/`eframe`), builds the `loreforge` executable |
 | `assets/icons` | App icon: multi-size `.ico` (embedded in the Windows exe) and 256 px PNG |
 | `assets/linux` | `.desktop` launcher entry for Linux packaging |

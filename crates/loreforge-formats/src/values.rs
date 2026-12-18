@@ -33,7 +33,8 @@ pub(crate) fn split_authors(text: &str) -> impl Iterator<Item = String> {
 
 /// An ISO 639-2/3 code for a language tag such as `en-US`, `fr`, `deu` or `und`, or an
 /// English language name such as `French`, as Calibre's `canonicalize_lang` reads it.
-pub(crate) fn language_code(tag: &str) -> Option<String> {
+#[must_use]
+pub fn language_code(tag: &str) -> Option<String> {
     let lower = tag.trim().to_lowercase();
     let primary = lower.split(['-', '_']).next()?.trim();
     let code = match primary.len() {
@@ -68,7 +69,8 @@ pub(crate) fn calibre_rating(value: f64) -> Option<Rating> {
 
 /// Calibre's `check_isbn`: the digits (and `X`) of `text`, if they form a valid ISBN that is
 /// not one digit repeated.
-pub(crate) fn check_isbn(text: &str) -> Option<String> {
+#[must_use]
+pub fn check_isbn(text: &str) -> Option<String> {
     let digits: String = text
         .to_uppercase()
         .chars()
@@ -162,5 +164,7 @@ mod tests {
         assert_eq!(language_code("xx-bogus"), None);
         assert_eq!(language_code(" English ").as_deref(), Some("eng"));
         assert_eq!(language_code("french").as_deref(), Some("fra"));
+        // Calibre does not map bibliographic codes.
+        assert_eq!(language_code("ger"), None);
     }
 }

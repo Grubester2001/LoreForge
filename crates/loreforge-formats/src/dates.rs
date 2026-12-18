@@ -9,7 +9,8 @@ use jiff::tz::TimeZone;
 ///
 /// A value without an offset is taken in `naive_zone`. As in Calibre, a missing day becomes the
 /// 15th and a missing month the current month (`today`'s).
-pub(crate) fn parse_date(text: &str, naive_zone: &TimeZone, today: Date) -> Option<Timestamp> {
+#[must_use]
+pub fn parse_date(text: &str, naive_zone: &TimeZone, today: Date) -> Option<Timestamp> {
     let text = text.trim();
     if let Ok(timestamp) = text.parse::<Timestamp>() {
         return Some(timestamp);

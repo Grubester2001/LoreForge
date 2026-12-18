@@ -9,7 +9,8 @@ use quick_xml::escape::resolve_html5_entity;
 /// by it, as Calibre does for MOBI titles and HTML metadata comments.
 ///
 /// Numbers up to 255 are read as Windows-1252 bytes (`&#150;` is an en dash), as Calibre does.
-pub(crate) fn replace_entities(text: &str) -> Cow<'_, str> {
+#[must_use]
+pub fn replace_entities(text: &str) -> Cow<'_, str> {
     if !text.contains('&') {
         return Cow::Borrowed(text);
     }
