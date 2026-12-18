@@ -5,7 +5,10 @@
 //! library from these files, so they must carry every field the database holds.
 
 use jiff::Timestamp;
+use serde_json::{Map, Value};
 
+use super::custom::{CustomColumn, user_metadata};
+use super::pyjson;
 use crate::library::model::Book;
 
 /// Program credited in the backup, the way Calibre credits itself.
@@ -36,11 +39,13 @@ pub(super) type LinkMaps = Vec<(&'static str, Vec<(String, String)>)>;
 ///
 /// * `book` - The book, fully loaded.
 /// * `links` - Links attached to its authors, publisher, series and tags (see [`LinkMaps`]).
+/// * `columns` - The library's custom columns, ordered by label; every one is written, with
+///   the book's value or none.
 ///
 /// # Returns
 ///
 /// The complete XML document.
-pub(super) fn render(book: &Book, links: &LinkMaps) -> String {
+pub(super) fn render(book: &Book, links: &LinkMaps, columns: &[CustomColumn]) -> String {
     let mut opf = Opf::with_capacity(2048 + book.comments.as_ref().map_or(0, String::len));
     opf.out.push_str(concat!(
         "<?xml version='1.0' encoding='utf-8'?>\n",
@@ -115,6 +120,12 @@ pub(super) fn render(book: &Book, links: &LinkMaps) -> String {
         opf.meta("calibre:timestamp", &opf_date(added));
     }
     opf.meta("calibre:title_sort", &book.title_sort);
+    for (label, entry) in user_metadata(columns, &book.custom) {
+        opf.meta(
+            &format!("calibre:user_metadata:#{label}"),
+            &pyjson::to_string(&entry),
+        );
+    }
 
     opf.out.push_str(concat!(
         "    </metadata>\n",
@@ -128,7 +139,7 @@ pub(super) fn render(book: &Book, links: &LinkMaps) -> String {
 }
 
 /// A date as Calibre writes it in a backup: UTC, whole seconds (truncated), `+00:00` offset.
-fn opf_date(timestamp: Timestamp) -> String {
+pub(super) fn opf_date(timestamp: Timestamp) -> String {
     timestamp.strftime("%Y-%m-%dT%H:%M:%S+00:00").to_string()
 }
 
@@ -208,55 +219,21 @@ fn push_escaped(out: &mut String, text: &str, context: Context) {
     out.push_str(&text[unwritten..]);
 }
 
-/// The `calibre:link_maps` value: JSON shaped like Python's `json.dumps` output, which Calibre
-/// writes (`", "` and `": "` separators, non-ASCII characters left as they are).
+/// The `calibre:link_maps` value: `{category: {value: link}}` as Python's `json.dumps` writes
+/// it, with empty categories left out.
 fn link_maps_json(links: &LinkMaps) -> String {
-    let mut json = String::from("{");
-    let categories = links.iter().filter(|(_, entries)| !entries.is_empty());
-    for (category_number, (category, entries)) in categories.enumerate() {
-        if category_number > 0 {
-            json.push_str(", ");
-        }
-        push_json_string(&mut json, category);
-        json.push_str(": {");
-        for (entry_number, (value, link)) in entries.iter().enumerate() {
-            if entry_number > 0 {
-                json.push_str(", ");
-            }
-            push_json_string(&mut json, value);
-            json.push_str(": ");
-            push_json_string(&mut json, link);
-        }
-        json.push('}');
-    }
-    json.push('}');
-    json
-}
-
-/// Append `text` as a quoted JSON string, escaped the way Python's `json.dumps` does.
-fn push_json_string(out: &mut String, text: &str) {
-    out.push('"');
-    for character in text.chars() {
-        match character {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            '\u{8}' => out.push_str("\\b"),
-            '\u{c}' => out.push_str("\\f"),
-            control if control < ' ' => {
-                // Below U+0020, so the code is `\u00` plus two lowercase hex digits.
-                const HEX: &[u8; 16] = b"0123456789abcdef";
-                let code = usize::from(control as u8);
-                out.push_str("\\u00");
-                out.push(char::from(HEX[code >> 4]));
-                out.push(char::from(HEX[code & 0xf]));
-            }
-            other => out.push(other),
-        }
-    }
-    out.push('"');
+    let maps: Map<String, Value> = links
+        .iter()
+        .filter(|(_, entries)| !entries.is_empty())
+        .map(|(category, entries)| {
+            let entries: Map<String, Value> = entries
+                .iter()
+                .map(|(value, link)| (value.clone(), Value::String(link.clone())))
+                .collect();
+            ((*category).to_owned(), Value::Object(entries))
+        })
+        .collect();
+    pyjson::to_string(&Value::Object(maps))
 }
 
 #[cfg(test)]
@@ -312,6 +289,7 @@ mod tests {
             added: Some(time("2026-12-18 01:28:37.269079+00:00")),
             published: Some(time("1965-08-02 00:00:00+00:00")),
             last_modified: None,
+            custom: BTreeMap::new(),
         }
     }
 
@@ -341,6 +319,7 @@ mod tests {
             added: Some(time("2026-12-18 01:29:02.626660+00:00")),
             published: None,
             last_modified: None,
+            custom: BTreeMap::new(),
         }
     }
 
@@ -389,7 +368,7 @@ mod tests {
 </package>
 "#;
 
-        assert_eq!(render(&dune(), &LinkMaps::new()), expected(calibre));
+        assert_eq!(render(&dune(), &LinkMaps::new(), &[]), expected(calibre));
     }
 
     #[test]
@@ -414,7 +393,7 @@ mod tests {
 </package>
 "#;
 
-        assert_eq!(render(&plain(), &LinkMaps::new()), expected(calibre));
+        assert_eq!(render(&plain(), &LinkMaps::new(), &[]), expected(calibre));
     }
 
     #[test]
@@ -426,7 +405,7 @@ mod tests {
             index: 2.0,
         });
 
-        let opf = render(&book, &LinkMaps::new());
+        let opf = render(&book, &LinkMaps::new(), &[]);
 
         assert!(opf.contains(r#"<meta name="calibre:series_index" content="2"/>"#));
     }
@@ -438,22 +417,13 @@ mod tests {
         book.title_sort = book.title.clone();
         book.comments = Some("line\r\ntwo\u{1}x\ttab".to_owned());
 
-        let opf = render(&book, &LinkMaps::new());
+        let opf = render(&book, &LinkMaps::new(), &[]);
 
         assert!(opf.contains("<dc:title>Q \"x\" 'y' &lt;z&gt; é</dc:title>"));
         assert!(opf.contains(
             r#"<meta name="calibre:title_sort" content="Q &quot;x&quot; 'y' &lt;z&gt; é"/>"#
         ));
         assert!(opf.contains("<dc:description>line&#13;\ntwox\ttab</dc:description>"));
-    }
-
-    #[test]
-    fn json_escapes_like_python() {
-        let mut json = String::new();
-
-        push_json_string(&mut json, "a\"b\\c\u{1}\u{1f}\u{8}é");
-
-        assert_eq!(json, r#""a\"b\\c\u0001\u001f\bé""#);
     }
 
     #[test]
@@ -474,7 +444,7 @@ mod tests {
             ),
         ];
 
-        let opf = render(&plain(), &links);
+        let opf = render(&plain(), &links, &[]);
 
         assert!(opf.contains(
             "<meta name=\"calibre:link_maps\" content=\"{&quot;authors&quot;: \

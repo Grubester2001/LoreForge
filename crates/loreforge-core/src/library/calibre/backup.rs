@@ -5,9 +5,9 @@
 //! writes the backup right after each change, and [`CalibreLibrary::backup_metadata`] catches up
 //! on books changed elsewhere.
 //!
-//! LoreForge does not yet understand custom columns or user categories, which Calibre also stores
-//! in each backup. In a library that uses either, backups are left to Calibre: the books stay
-//! marked and Calibre writes complete backups the next time it opens the library.
+//! LoreForge does not yet understand user categories, which Calibre also stores in each backup.
+//! In a library that has any, backups are left to Calibre: the books stay marked and Calibre
+//! writes complete backups the next time it opens the library.
 
 use rusqlite::{Transaction, TransactionBehavior};
 
@@ -49,9 +49,8 @@ const LINK_QUERIES: [(&str, &str); 4] = [
 ];
 
 /// Whether the library holds data LoreForge cannot yet put in a backup.
-const NEEDS_CALIBRE_SQL: &str = "SELECT EXISTS(SELECT 1 FROM custom_columns) \
-    OR EXISTS(SELECT 1 FROM preferences WHERE key = 'user_categories' \
-              AND NOT (json_valid(val) AND json(val) = '{}'))";
+const NEEDS_CALIBRE_SQL: &str = "SELECT EXISTS(SELECT 1 FROM preferences \
+    WHERE key = 'user_categories' AND NOT (json_valid(val) AND json(val) = '{}'))";
 
 /// What [`CalibreLibrary::backup_metadata`] did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -61,8 +60,8 @@ pub struct BackupSummary {
     /// Backups that could not be written, for example because the book folder is missing. These
     /// books stay marked, so a later run retries them.
     pub failed: usize,
-    /// Books left marked for Calibre because the library uses custom columns or user
-    /// categories, which LoreForge cannot yet back up.
+    /// Books left marked for Calibre because the library has user categories, which LoreForge
+    /// cannot yet back up.
     pub left_for_calibre: usize,
 }
 
@@ -138,7 +137,7 @@ impl CalibreLibrary {
         let transaction = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
         match self.book(book) {
             Ok(record) => {
-                let document = opf::render(&record, &self.links(book)?);
+                let document = opf::render(&record, &self.links(book)?, &self.custom_columns()?);
                 let path = self.root.join(&record.path).join(OPF_FILE);
                 self.files.write_atomically(&path, document.as_bytes())?;
             }
@@ -183,8 +182,10 @@ mod tests {
 
     use super::*;
     use crate::library::calibre::OpenMode;
+    use crate::library::calibre::custom::test_support::create_column;
     use crate::library::calibre::files::LibraryFiles;
     use crate::library::calibre::test_support::{MemoryFiles, empty_library_with_files};
+    use crate::library::model::CustomValue;
 
     const BOOK: BookId = BookId::new(1);
     const OPF: &str = "library/Frank Herbert/Dune (1)/metadata.opf";
@@ -298,20 +299,16 @@ mod tests {
     }
 
     #[test]
-    fn custom_columns_leave_backups_to_calibre() -> Result<(), LibraryError> {
+    fn custom_columns_are_backed_up() -> Result<(), LibraryError> {
         let (mut library, files) = library_with_dune();
-        library.conn.execute_batch(
-            "INSERT INTO custom_columns(label, name, datatype, mark_for_delete, editable,
-                                        display, is_multiple, normalized)
-                 VALUES ('read', 'Read', 'bool', 0, 1, '{}', 0, 1);",
-        )?;
+        create_column(&library.conn, 1, ("read", "Read"), "bool", false, "{}");
 
-        library.set_tags(BOOK, &["scifi"])?;
-        let summary = library.backup_metadata()?;
+        library.set_custom(BOOK, "read", Some(&CustomValue::Bool(true)))?;
 
-        assert!(!files.exists(Path::new(OPF)));
-        assert_eq!(summary.left_for_calibre, 1);
-        assert_eq!(marked(&library), 1);
+        let opf = files.text(Path::new(OPF)).expect("backup written");
+        assert!(opf.contains("<meta name=\"calibre:user_metadata:#read\""));
+        assert!(opf.contains("&quot;#value#&quot;: true"));
+        assert_eq!(marked(&library), 0);
         Ok(())
     }
 

@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use rusqlite::{Connection, Row};
 
+use super::custom::merge_value;
 use super::{CalibreLibrary, LibraryError, author_name_from_db, parse_timestamp};
 use crate::library::ids::BookId;
 use crate::library::model::{Author, Book, BookFile, Rating, SeriesEntry};
@@ -11,14 +12,14 @@ use crate::library::model::{Author, Book, BookFile, Rating, SeriesEntry};
 /// One query of the loader: `select` must start with the book id column, and `book_column` names
 /// that column so the query can be narrowed to a single book.
 #[derive(Debug, Clone, Copy)]
-struct Query {
-    select: &'static str,
-    book_column: &'static str,
+struct Query<'sql> {
+    select: &'sql str,
+    book_column: &'sql str,
     /// `ORDER BY` terms, or empty for no particular order.
-    order: &'static str,
+    order: &'sql str,
 }
 
-impl Query {
+impl Query<'_> {
     /// The SQL text for `scope`; a single book is selected through parameter `?1`.
     fn sql(self, scope: Scope) -> String {
         let Self {
@@ -46,60 +47,60 @@ enum Scope {
     Book(BookId),
 }
 
-const BOOKS: Query = Query {
+const BOOKS: Query<'static> = Query {
     select: "SELECT id, title, sort, timestamp, pubdate, author_sort, path, uuid, has_cover, \
         last_modified FROM books",
     book_column: "id",
     order: "id",
 };
-const AUTHORS: Query = Query {
+const AUTHORS: Query<'static> = Query {
     select: "SELECT link.book, authors.id, authors.name, authors.sort \
         FROM books_authors_link AS link JOIN authors ON authors.id = link.author",
     book_column: "link.book",
     order: "link.id",
 };
-const TAGS: Query = Query {
+const TAGS: Query<'static> = Query {
     select: "SELECT link.book, tags.name FROM books_tags_link AS link \
         JOIN tags ON tags.id = link.tag",
     book_column: "link.book",
     order: "link.id",
 };
-const SERIES: Query = Query {
+const SERIES: Query<'static> = Query {
     select: "SELECT link.book, series.id, series.name, books.series_index \
         FROM books_series_link AS link JOIN series ON series.id = link.series \
         JOIN books ON books.id = link.book",
     book_column: "link.book",
     order: "",
 };
-const PUBLISHERS: Query = Query {
+const PUBLISHERS: Query<'static> = Query {
     select: "SELECT link.book, publishers.name FROM books_publishers_link AS link \
         JOIN publishers ON publishers.id = link.publisher",
     book_column: "link.book",
     order: "",
 };
-const RATINGS: Query = Query {
+const RATINGS: Query<'static> = Query {
     select: "SELECT link.book, ratings.rating FROM books_ratings_link AS link \
         JOIN ratings ON ratings.id = link.rating",
     book_column: "link.book",
     order: "",
 };
-const LANGUAGES: Query = Query {
+const LANGUAGES: Query<'static> = Query {
     select: "SELECT link.book, languages.lang_code FROM books_languages_link AS link \
         JOIN languages ON languages.id = link.lang_code",
     book_column: "link.book",
     order: "link.book, link.item_order, link.id",
 };
-const IDENTIFIERS: Query = Query {
+const IDENTIFIERS: Query<'static> = Query {
     select: "SELECT book, type, val FROM identifiers",
     book_column: "book",
     order: "",
 };
-const COMMENTS: Query = Query {
+const COMMENTS: Query<'static> = Query {
     select: "SELECT book, text FROM comments",
     book_column: "book",
     order: "",
 };
-const FILES: Query = Query {
+const FILES: Query<'static> = Query {
     select: "SELECT book, format, uncompressed_size, name FROM data",
     book_column: "book",
     order: "id",
@@ -219,6 +220,25 @@ impl CalibreLibrary {
             },
             |book, file| book.files.push(file),
         )?;
+        for column in self.custom_columns()? {
+            let Some((select, book_column, order)) = column.select_sql() else {
+                continue;
+            };
+            let query = Query {
+                select: &select,
+                book_column,
+                order,
+            };
+            loader.attach(
+                query,
+                |row| column.value_from_row(row),
+                |book, value| {
+                    if let Some(value) = value {
+                        merge_value(&mut book.custom, &column.label, value);
+                    }
+                },
+            )?;
+        }
 
         Ok(books)
     }
@@ -310,6 +330,7 @@ fn book_from_row(row: &Row<'_>) -> rusqlite::Result<Book> {
         added: timestamp(3)?,
         published: timestamp(4)?,
         last_modified: timestamp(9)?,
+        custom: BTreeMap::new(),
     })
 }
 
@@ -326,7 +347,7 @@ impl Loader<'_> {
     /// the result to `apply` together with its book. Rows for unknown books are skipped.
     fn attach<T>(
         &mut self,
-        query: Query,
+        query: Query<'_>,
         read: impl Fn(&Row<'_>) -> rusqlite::Result<T>,
         apply: impl Fn(&mut Book, T),
     ) -> Result<(), LibraryError> {

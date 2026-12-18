@@ -21,9 +21,15 @@ All notable changes to LoreForge are recorded here. The format follows
   step fails, completed renames are reversed and the database change is rolled back.
 - Every change rewrites the book's `metadata.opf` backup in Calibre's own format, so Calibre's
   `restore_database` can rebuild the library from it (verified against Calibre 9.20).
-  `CalibreLibrary::backup_metadata` catches up on books changed elsewhere. Libraries that use
-  custom columns or user categories leave backups to Calibre until LoreForge supports them.
+  `CalibreLibrary::backup_metadata` catches up on books changed elsewhere. Backups include
+  custom columns, so `restore_database` brings their values back too. Libraries with user
+  categories leave backups to Calibre until LoreForge supports them.
 - `CalibreLibrary::book` loads a single book.
+- Custom columns: `CalibreLibrary::custom_columns` lists them, every book carries its values in
+  `Book::custom`, and `CalibreLibrary::set_custom` edits them, for every Calibre column type
+  (text, lists of text or names, long text, series, choices, whole and decimal numbers, yes/no,
+  dates, ratings; composite columns are read-only). Values are checked against the column type
+  and an enumeration's choices.
 - Add books with `CalibreLibrary::add_books`: files are copied in under Calibre's folder and
   file names, and each book's rows match what `calibredb add` writes (verified against Calibre
   9.20). Originals are never moved or changed, and a failed add leaves no trace.

@@ -16,9 +16,11 @@
 
 mod add;
 mod backup;
+mod custom;
 mod files;
 pub mod layout;
 mod opf;
+mod pyjson;
 mod read;
 mod relocate;
 mod sidecar;
@@ -36,6 +38,7 @@ use thiserror::Error;
 
 pub use self::add::{AddOutcome, DuplicateReason, Duplicates};
 pub use self::backup::{BackupSummary, OPF_FILE};
+pub use self::custom::{CustomColumn, CustomDatatype};
 use self::files::{LibraryFiles, OsFiles};
 pub use self::sidecar::SIDECAR_FILE;
 use self::sidecar::Sidecar;
@@ -87,6 +90,20 @@ pub enum LibraryError {
     PathConflict {
         /// The folder in the way.
         path: PathBuf,
+    },
+    /// No custom column has this label.
+    #[error("there is no custom column #{label}")]
+    UnknownColumn {
+        /// The label that was asked for.
+        label: String,
+    },
+    /// A custom column value does not fit the column, or the column cannot be edited.
+    #[error("cannot set #{label}: {reason}")]
+    InvalidCustomValue {
+        /// The column's label.
+        label: String,
+        /// Why the value was refused.
+        reason: &'static str,
     },
     /// A book to add has no files.
     #[error("the book has no files to add")]
@@ -272,11 +289,15 @@ fn parse_timestamp(text: &str) -> Option<Timestamp> {
     (year > UNDEFINED_DATE_YEAR).then_some(timestamp)
 }
 
-/// Format a timestamp the way Calibre stores it: UTC with microseconds and a `+00:00` offset.
+/// Format a timestamp the way Calibre stores it: UTC with a `+00:00` offset, and microseconds
+/// only when they are not zero (as Python's `isoformat` does).
 fn format_timestamp(timestamp: Timestamp) -> String {
-    timestamp
-        .strftime("%Y-%m-%d %H:%M:%S%.6f+00:00")
-        .to_string()
+    let format = if timestamp.subsec_nanosecond() / 1_000 == 0 {
+        "%Y-%m-%d %H:%M:%S+00:00"
+    } else {
+        "%Y-%m-%d %H:%M:%S.%6f+00:00"
+    };
+    timestamp.strftime(format).to_string()
 }
 
 #[cfg(test)]
@@ -396,6 +417,15 @@ mod tests {
     #[test]
     fn timestamps_round_trip_in_calibre_format() {
         let text = "2026-12-18 01:01:11.616909+00:00";
+
+        let parsed = parse_timestamp(text).expect("valid timestamp");
+
+        assert_eq!(format_timestamp(parsed), text);
+    }
+
+    #[test]
+    fn whole_second_timestamps_have_no_fraction() {
+        let text = "1965-08-02 00:00:00+00:00";
 
         let parsed = parse_timestamp(text).expect("valid timestamp");
 

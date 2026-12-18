@@ -65,6 +65,33 @@ pub struct SeriesEntry {
     pub index: f64,
 }
 
+/// The value of a custom column for one book. Which variant applies depends on the column's
+/// type (see `CustomDatatype` in the Calibre module).
+#[derive(Debug, Clone, PartialEq)]
+pub enum CustomValue {
+    /// Text, long text (comments) or one of a fixed list of choices (enumeration).
+    Text(String),
+    /// Several texts, for a column that holds a list (like tags or names).
+    Texts(Vec<String>),
+    /// A series name and the position in it.
+    Series {
+        /// Series name.
+        name: String,
+        /// Position in the series.
+        index: f64,
+    },
+    /// A whole number.
+    Int(i64),
+    /// A decimal number.
+    Float(f64),
+    /// Yes or no.
+    Bool(bool),
+    /// A date and time.
+    Date(Timestamp),
+    /// A star rating.
+    Rating(Rating),
+}
+
 /// One stored file of a book, such as its EPUB.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BookFile {
@@ -117,6 +144,9 @@ pub struct Book {
     pub published: Option<Timestamp>,
     /// When the book's metadata last changed.
     pub last_modified: Option<Timestamp>,
+    /// Values of the library's custom columns, by column label (without the `#`). Columns with
+    /// no value for this book are absent.
+    pub custom: BTreeMap<String, CustomValue>,
 }
 
 #[cfg(test)]

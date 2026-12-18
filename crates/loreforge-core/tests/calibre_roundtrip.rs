@@ -16,7 +16,7 @@ use loreforge_core::library::calibre::{
 };
 use loreforge_core::library::ids::BookId;
 use loreforge_core::library::import::NewBook;
-use loreforge_core::library::model::Rating;
+use loreforge_core::library::model::{CustomValue, Rating};
 use serde_json::Value;
 
 /// Calibre refuses to run two `calibredb` processes at once, so these tests take turns.
@@ -278,6 +278,107 @@ fn added_books_match_calibre_adds() {
     assert!(
         !output.contains("Added book ids"),
         "Calibre added a duplicate: {output}"
+    );
+}
+
+#[test]
+#[ignore = "needs Calibre: set LOREFORGE_CALIBREDB"]
+fn custom_columns_round_trip_through_calibre() {
+    let _turn = calibre_turn();
+    let folder = calibre_library_with_one_book();
+    let root = folder.path().join("lib");
+    let columns: [&[&str]; 9] = [
+        &["mytext", "My Text", "text"],
+        &["mytags", "My Tags", "text", "--is-multiple"],
+        &["mycomm", "My Comments", "comments"],
+        &["myser", "My Series", "series"],
+        &[
+            "myenum",
+            "My Enum",
+            "enumeration",
+            "--display",
+            r#"{"enum_values": ["a", "b"]}"#,
+        ],
+        &["myint", "My Int", "int"],
+        &["myfloat", "My Float", "float"],
+        &["mybool", "My Bool", "bool"],
+        &["mydate", "My Date", "datetime"],
+    ];
+    for column in columns {
+        let mut args = vec!["add_custom_column"];
+        args.extend_from_slice(column);
+        run_calibredb(&root, &args);
+    }
+    let book = BookId::new(1);
+    let values = [
+        ("mytext", CustomValue::Text("Hello & \"x\"".to_owned())),
+        (
+            "mytags",
+            CustomValue::Texts(vec!["red".to_owned(), "blue é".to_owned()]),
+        ),
+        ("mycomm", CustomValue::Text("<p>Hi</p>".to_owned())),
+        (
+            "myser",
+            CustomValue::Series {
+                name: "Saga".to_owned(),
+                index: 2.5,
+            },
+        ),
+        ("myenum", CustomValue::Text("b".to_owned())),
+        ("myint", CustomValue::Int(42)),
+        ("myfloat", CustomValue::Float(2.0)),
+        ("mybool", CustomValue::Bool(true)),
+        (
+            "mydate",
+            CustomValue::Date("2020-05-06T05:00:00Z".parse().expect("date")),
+        ),
+    ];
+
+    let mut library = CalibreLibrary::open(&root, OpenMode::ReadWrite).expect("open library");
+    for (label, value) in &values {
+        library
+            .set_custom(book, label, Some(value))
+            .unwrap_or_else(|error| panic!("set #{label}: {error}"));
+    }
+    let custom = library.book(book).expect("load book").custom;
+    drop(library);
+    for (label, value) in &values {
+        assert_eq!(custom.get(*label), Some(value), "#{label} reads back");
+    }
+
+    let fields = "*mytext,*mytags,*mycomm,*myser,*myenum,*myint,*myfloat,*mybool,*mydate";
+    let list = || -> Value {
+        let output = run_calibredb(&root, &["list", "--fields", fields, "--for-machine"]);
+        serde_json::from_str(&output).expect("calibredb prints JSON")
+    };
+    let listed = list();
+    let calibre_book = &listed[0];
+    assert_eq!(calibre_book["*mytext"], "Hello & \"x\"");
+    assert_eq!(
+        calibre_book["*mytags"],
+        serde_json::json!(["red", "blue é"])
+    );
+    assert_eq!(calibre_book["*mycomm"], "<p>Hi</p>");
+    assert_eq!(
+        calibre_book["*myser"], "Saga",
+        "the index is checked after the restore"
+    );
+    assert_eq!(calibre_book["*myenum"], "b");
+    assert_eq!(calibre_book["*myint"], 42);
+    assert_eq!(calibre_book["*myfloat"], 2.0);
+    assert_eq!(calibre_book["*mybool"], true);
+    assert_eq!(calibre_book["*mydate"], "2020-05-06T05:00:00+00:00");
+    assert_check_library_clean(&root);
+
+    // Rebuilt from LoreForge's backup alone, the custom values must survive.
+    run_calibredb(&root, &["restore_database", "--really-do-it"]);
+    assert_eq!(list(), listed, "restored from LoreForge's backup");
+    let restored = CalibreLibrary::open(&root, OpenMode::ReadOnly)
+        .and_then(|library| library.book(book))
+        .expect("read restored book");
+    assert_eq!(
+        restored.custom, custom,
+        "every value, series index included"
     );
 }
 

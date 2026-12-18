@@ -25,46 +25,47 @@ pub(super) const UNKNOWN: &str = "Unknown";
 /// How one kind of shared value (a tag, a series, ...) is stored: a value table holding each
 /// distinct value once, and a link table joining books to values.
 ///
-/// The names are compile-time constants, never user input, so building SQL from them is safe.
+/// The names are compile-time constants or built from a custom column's integer id, never user
+/// input, so building SQL from them is safe. `'names` is the lifetime of the borrowed names.
 #[derive(Debug, Clone, Copy)]
-struct LinkSpec {
-    link_table: &'static str,
-    link_column: &'static str,
-    value_table: &'static str,
-    value_column: &'static str,
+pub(super) struct LinkSpec<'names> {
+    pub(super) link_table: &'names str,
+    pub(super) link_column: &'names str,
+    pub(super) value_table: &'names str,
+    pub(super) value_column: &'names str,
     /// Whether the link table has an `item_order` column recording the value order.
-    ordered: bool,
+    pub(super) ordered: bool,
 }
 
-const TAGS: LinkSpec = LinkSpec {
+const TAGS: LinkSpec<'static> = LinkSpec {
     link_table: "books_tags_link",
     link_column: "tag",
     value_table: "tags",
     value_column: "name",
     ordered: false,
 };
-const SERIES: LinkSpec = LinkSpec {
+const SERIES: LinkSpec<'static> = LinkSpec {
     link_table: "books_series_link",
     link_column: "series",
     value_table: "series",
     value_column: "name",
     ordered: false,
 };
-const PUBLISHERS: LinkSpec = LinkSpec {
+const PUBLISHERS: LinkSpec<'static> = LinkSpec {
     link_table: "books_publishers_link",
     link_column: "publisher",
     value_table: "publishers",
     value_column: "name",
     ordered: false,
 };
-const RATINGS: LinkSpec = LinkSpec {
+const RATINGS: LinkSpec<'static> = LinkSpec {
     link_table: "books_ratings_link",
     link_column: "rating",
     value_table: "ratings",
     value_column: "rating",
     ordered: false,
 };
-const LANGUAGES: LinkSpec = LinkSpec {
+const LANGUAGES: LinkSpec<'static> = LinkSpec {
     link_table: "books_languages_link",
     link_column: "lang_code",
     value_table: "languages",
@@ -351,7 +352,7 @@ impl CalibreLibrary {
     /// rolls everything back if any step fails (the transaction is dropped without commit). With
     /// [`Folders::Relocate`], the book's folder and files are also renamed to match its new title
     /// and first author; the renames are reversed if the change does not commit.
-    fn change_book(
+    pub(super) fn change_book(
         &mut self,
         book: BookId,
         folders: Folders,
@@ -392,7 +393,7 @@ impl CalibreLibrary {
 
 /// Whether a change can affect the book's folder and file names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Folders {
+pub(super) enum Folders {
     /// The change alters the title or first author: rename folder and files to match.
     Relocate,
     /// The change does not affect names.
@@ -445,10 +446,10 @@ pub(super) fn link_authors(
 
 /// Link `book` to exactly `values` (in order), creating values that do not exist yet and
 /// deleting previously linked values that no book uses any more.
-fn replace_links<V: ToSql>(
+pub(super) fn replace_links<V: ToSql>(
     transaction: &Transaction<'_>,
     book: BookId,
-    spec: LinkSpec,
+    spec: LinkSpec<'_>,
     values: &[V],
 ) -> rusqlite::Result<()> {
     let LinkSpec {

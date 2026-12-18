@@ -1,7 +1,8 @@
 //! Benchmarks for loading a large Calibre library.
 //!
 //! Builds a 100,000-book library (each book with two authors, three tags, a series, a publisher,
-//! a rating, a language, an identifier, a description and a file) and measures opening it and
+//! a rating, a language, an identifier, a description, a file, and values in two custom columns:
+//! a yes/no column and a multi-value text column) and measures opening it and
 //! loading every book (roadmap budget: under 2 seconds), and loading a single book, which every
 //! edit does to write the book's `metadata.opf` backup, and the duplicate check that runs before
 //! adding books.
@@ -37,33 +38,7 @@ fn build_library(root: &Path) -> rusqlite::Result<()> {
          DROP TRIGGER series_update_trg;",
     )?;
     let transaction = conn.transaction()?;
-    for author in 1..=AUTHOR_COUNT {
-        transaction.execute(
-            "INSERT INTO authors(id, name, sort) VALUES (?1, ?2, ?3)",
-            params![
-                author,
-                format!("Author {author}"),
-                format!("{author}, Author")
-            ],
-        )?;
-    }
-    for tag in 1..=TAG_COUNT {
-        transaction.execute(
-            "INSERT INTO tags(id, name) VALUES (?1, ?2)",
-            params![tag, format!("tag {tag}")],
-        )?;
-    }
-    for series in 1..=SERIES_COUNT {
-        transaction.execute(
-            "INSERT INTO series(id, name, sort) VALUES (?1, ?2, ?2)",
-            params![series, format!("Series {series}")],
-        )?;
-    }
-    transaction.execute_batch(
-        "INSERT INTO publishers(id, name) VALUES (1, 'Ace');
-         INSERT INTO ratings(id, rating) VALUES (1, 8);
-         INSERT INTO languages(id, lang_code) VALUES (1, 'eng');",
-    )?;
+    create_shared_values(&transaction)?;
     {
         let mut book_row = transaction.prepare(
             "INSERT INTO books(id, title, sort, timestamp, pubdate, series_index, author_sort,
@@ -89,6 +64,11 @@ fn build_library(root: &Path) -> rusqlite::Result<()> {
             .prepare("INSERT INTO identifiers(book, type, val) VALUES (?1, 'isbn', ?2)")?;
         let mut comments = transaction.prepare(
             "INSERT INTO comments(book, text) VALUES (?1, '<p>A long description.</p>')",
+        )?;
+        let mut read_flags =
+            transaction.prepare("INSERT INTO custom_column_1(book, value) VALUES (?1, ?1 % 2)")?;
+        let mut shelves = transaction.prepare(
+            "INSERT INTO books_custom_column_2_link(book, value) VALUES (?1, ?1 % 3 + 1)",
         )?;
         let mut files = transaction.prepare(
             "INSERT INTO data(book, format, uncompressed_size, name) VALUES (?1, 'EPUB', 1048576, ?2)",
@@ -117,6 +97,8 @@ fn build_library(root: &Path) -> rusqlite::Result<()> {
             languages.execute([book])?;
             identifiers.execute(params![book, format!("978{book:010}")])?;
             comments.execute([book])?;
+            read_flags.execute([book])?;
+            shelves.execute([book])?;
             files.execute(params![
                 book,
                 format!("Book {book} - Author {first_author}")
@@ -124,6 +106,57 @@ fn build_library(root: &Path) -> rusqlite::Result<()> {
         }
     }
     transaction.commit()
+}
+
+/// Insert the values books link to (authors, tags, series, publisher, rating, language) and
+/// create the two custom columns.
+fn create_shared_values(transaction: &rusqlite::Transaction<'_>) -> rusqlite::Result<()> {
+    for author in 1..=AUTHOR_COUNT {
+        transaction.execute(
+            "INSERT INTO authors(id, name, sort) VALUES (?1, ?2, ?3)",
+            params![
+                author,
+                format!("Author {author}"),
+                format!("{author}, Author")
+            ],
+        )?;
+    }
+    for tag in 1..=TAG_COUNT {
+        transaction.execute(
+            "INSERT INTO tags(id, name) VALUES (?1, ?2)",
+            params![tag, format!("tag {tag}")],
+        )?;
+    }
+    for series in 1..=SERIES_COUNT {
+        transaction.execute(
+            "INSERT INTO series(id, name, sort) VALUES (?1, ?2, ?2)",
+            params![series, format!("Series {series}")],
+        )?;
+    }
+    // Two custom columns laid out as Calibre creates them.
+    transaction.execute_batch(
+        "INSERT INTO custom_columns(id, label, name, datatype, mark_for_delete, editable, display,
+                                    is_multiple, normalized)
+             VALUES (1, 'read', 'Read', 'bool', 0, 1, '{}', 0, 0),
+                    (2, 'shelves', 'Shelves', 'text', 0, 1, '{}', 1, 1);
+         CREATE TABLE custom_column_1(id INTEGER PRIMARY KEY AUTOINCREMENT, book INTEGER,
+                                      value BOOL NOT NULL, UNIQUE(book));
+         CREATE TABLE custom_column_2(id INTEGER PRIMARY KEY AUTOINCREMENT,
+                                      value TEXT NOT NULL COLLATE NOCASE,
+                                      link TEXT NOT NULL DEFAULT '', UNIQUE(value));
+         CREATE TABLE books_custom_column_2_link(id INTEGER PRIMARY KEY AUTOINCREMENT,
+                                                 book INTEGER NOT NULL, value INTEGER NOT NULL,
+                                                 UNIQUE(book, value));
+         CREATE INDEX books_custom_column_2_link_bidx ON books_custom_column_2_link (book);
+         INSERT INTO custom_column_2(id, value)
+             VALUES (1, 'shelf a'), (2, 'shelf b'), (3, 'shelf c');",
+    )?;
+    transaction.execute_batch(
+        "INSERT INTO publishers(id, name) VALUES (1, 'Ace');
+         INSERT INTO ratings(id, rating) VALUES (1, 8);
+         INSERT INTO languages(id, lang_code) VALUES (1, 'eng');",
+    )?;
+    Ok(())
 }
 
 fn bench_load_library(c: &mut Criterion) {

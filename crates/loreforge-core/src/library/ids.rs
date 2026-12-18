@@ -59,6 +59,9 @@ define_ids! {
     AuthorId;
     /// Identifies a row in `series`.
     SeriesId;
+    /// Identifies a custom column (a row in `custom_columns`); its tables are named after it,
+    /// e.g. `custom_column_3`.
+    CustomColumnId;
 }
 
 #[cfg(test)]
