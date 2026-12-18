@@ -21,6 +21,7 @@ harness = false
 
 [dependencies]
 aho-corasick = "1"
+deunicode = "1"
 jiff = { version = "1", default-features = false, features = ["std"] }
 rusqlite = { version = "0.44", features = ["bundled", "functions"] }
 thiserror = "2"

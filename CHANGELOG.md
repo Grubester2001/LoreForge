@@ -16,6 +16,9 @@ All notable changes to LoreForge are recorded here. The format follows
   Changes follow Calibre's conventions (journal mode untouched, `metadata_dirtied` and
   `last_modified` updated, commas in author names stored as `|`, values no book uses any more
   removed, a zero rating treated as unrated).
+- Changing a book's title or first author renames its folder and files the way Calibre does
+  (`Author/Title (id)/Title - Author.ext`, ASCII-only, length-limited, safe on Windows). If any
+  step fails, completed renames are reversed and the database change is rolled back.
 - Calibre-compatible title and author sort keys, checked against Calibre 9.20's output.
 - Typed ids (`BookId`, `AuthorId`, `SeriesId`) and the `Book` record.
 - Opt-in round-trip tests against a real Calibre install (`LOREFORGE_CALIBREDB`), and a benchmark

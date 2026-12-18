@@ -163,6 +163,19 @@ fn calibre_reads_loreforge_changes() {
     assert_eq!(calibre_book["comments"], "<p>Spice</p>");
     assert_eq!(calibre_book["pubdate"], "1965-08-01T00:00:00+00:00");
 
+    let folder = root.join("Frank Herbert/The Dune Chronicles (1)");
+    assert!(
+        folder
+            .join("The Dune Chronicles - Frank Herbert.txt")
+            .is_file(),
+        "book file moved to Calibre's naming"
+    );
+    assert!(folder.join("metadata.opf").is_file(), "OPF backup moved");
+    assert!(
+        !root.join("Frank Herbert/Dune (1)").exists(),
+        "old folder gone"
+    );
+
     // Problems are printed one CSV line each; the only other output is a progress message.
     let report = run_calibredb(&root, &["check_library", "--csv"]);
     let problems: Vec<&str> = report

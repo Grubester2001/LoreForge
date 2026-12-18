@@ -11,6 +11,7 @@ use jiff::Timestamp;
 use rusqlite::types::FromSql;
 use rusqlite::{OptionalExtension, ToSql, Transaction, params};
 
+use super::relocate::relocate_book;
 use super::{
     CalibreLibrary, LibraryError, UNDEFINED_DATE_TEXT, author_name_to_db, format_timestamp,
 };
@@ -86,7 +87,7 @@ impl CalibreLibrary {
     /// [`LibraryError::Database`].
     pub fn set_title(&mut self, book: BookId, title: &str) -> Result<(), LibraryError> {
         let title = non_empty_or_unknown(title.trim());
-        self.change_book(book, |transaction| {
+        self.change_book(book, Folders::Relocate, |transaction| {
             transaction.execute(
                 "UPDATE books SET title = ?1 WHERE id = ?2",
                 params![title, book],
@@ -114,7 +115,7 @@ impl CalibreLibrary {
         if names.is_empty() {
             names.push(UNKNOWN);
         }
-        self.change_book(book, |transaction| {
+        self.change_book(book, Folders::Relocate, |transaction| {
             let previous: Vec<AuthorId> =
                 linked_ids(transaction, "books_authors_link", "author", book)?;
             transaction.execute("DELETE FROM books_authors_link WHERE book = ?1", [book])?;
@@ -165,7 +166,7 @@ impl CalibreLibrary {
     /// [`LibraryError::Database`].
     pub fn set_tags(&mut self, book: BookId, tags: &[&str]) -> Result<(), LibraryError> {
         let tags = unique_names(tags);
-        self.change_book(book, |transaction| {
+        self.change_book(book, Folders::Keep, |transaction| {
             replace_links(transaction, book, TAGS, &tags)
         })
     }
@@ -185,7 +186,7 @@ impl CalibreLibrary {
     /// [`LibraryError::Database`].
     pub fn set_series(&mut self, book: BookId, series: Option<&str>) -> Result<(), LibraryError> {
         let series = non_blank(series);
-        self.change_book(book, |transaction| {
+        self.change_book(book, Folders::Keep, |transaction| {
             replace_links(transaction, book, SERIES, series.as_slice())
         })
     }
@@ -202,7 +203,7 @@ impl CalibreLibrary {
     /// Returns [`LibraryError::ReadOnly`], [`LibraryError::BookNotFound`], or
     /// [`LibraryError::Database`].
     pub fn set_series_index(&mut self, book: BookId, index: f64) -> Result<(), LibraryError> {
-        self.change_book(book, |transaction| {
+        self.change_book(book, Folders::Keep, |transaction| {
             transaction.execute(
                 "UPDATE books SET series_index = ?1 WHERE id = ?2",
                 params![index, book],
@@ -228,7 +229,7 @@ impl CalibreLibrary {
         publisher: Option<&str>,
     ) -> Result<(), LibraryError> {
         let publisher = non_blank(publisher);
-        self.change_book(book, |transaction| {
+        self.change_book(book, Folders::Keep, |transaction| {
             replace_links(transaction, book, PUBLISHERS, publisher.as_slice())
         })
     }
@@ -249,7 +250,7 @@ impl CalibreLibrary {
         let half_stars = rating
             .map(Rating::half_stars)
             .filter(|&half_stars| half_stars > 0);
-        self.change_book(book, |transaction| {
+        self.change_book(book, Folders::Keep, |transaction| {
             replace_links(transaction, book, RATINGS, half_stars.as_slice())
         })
     }
@@ -273,7 +274,7 @@ impl CalibreLibrary {
                 lowered.push(code);
             }
         }
-        self.change_book(book, |transaction| {
+        self.change_book(book, Folders::Keep, |transaction| {
             replace_links(transaction, book, LANGUAGES, &lowered)
         })
     }
@@ -296,7 +297,7 @@ impl CalibreLibrary {
         book: BookId,
         identifiers: &[(&str, &str)],
     ) -> Result<(), LibraryError> {
-        self.change_book(book, |transaction| {
+        self.change_book(book, Folders::Keep, |transaction| {
             transaction.execute("DELETE FROM identifiers WHERE book = ?1", [book])?;
             for (scheme, value) in identifiers {
                 let scheme: String = scheme
@@ -336,7 +337,7 @@ impl CalibreLibrary {
         comments: Option<&str>,
     ) -> Result<(), LibraryError> {
         let comments = comments.filter(|text| !text.trim().is_empty());
-        self.change_book(book, |transaction| {
+        self.change_book(book, Folders::Keep, |transaction| {
             match comments {
                 Some(text) => transaction.execute(
                     "INSERT INTO comments(book, text) VALUES (?1, ?2) \
@@ -366,7 +367,7 @@ impl CalibreLibrary {
         published: Option<Timestamp>,
     ) -> Result<(), LibraryError> {
         let text = published.map_or_else(|| UNDEFINED_DATE_TEXT.to_owned(), format_timestamp);
-        self.change_book(book, |transaction| {
+        self.change_book(book, Folders::Keep, |transaction| {
             transaction.execute(
                 "UPDATE books SET pubdate = ?1 WHERE id = ?2",
                 params![text, book],
@@ -378,10 +379,13 @@ impl CalibreLibrary {
     /// Run `apply` on `book` inside one transaction, then mark the book dirty and commit.
     ///
     /// Shared by every setter: checks the library is writable and the book exists first, and
-    /// rolls everything back if any step fails (the transaction is dropped without commit).
+    /// rolls everything back if any step fails (the transaction is dropped without commit). With
+    /// [`Folders::Relocate`], the book's folder and files are also renamed to match its new title
+    /// and first author; the renames are reversed if the change does not commit.
     fn change_book(
         &mut self,
         book: BookId,
+        folders: Folders,
         apply: impl FnOnce(&Transaction<'_>) -> rusqlite::Result<()>,
     ) -> Result<(), LibraryError> {
         self.ensure_writable()?;
@@ -392,10 +396,37 @@ impl CalibreLibrary {
             .optional()?
             .ok_or(LibraryError::BookNotFound(book))?;
         apply(&transaction)?;
-        mark_dirty(&transaction, book)?;
-        transaction.commit()?;
+        let moves = match folders {
+            Folders::Relocate => Some(relocate_book(
+                &transaction,
+                self.files.as_ref(),
+                &self.root,
+                book,
+            )?),
+            Folders::Keep => None,
+        };
+        let committed = mark_dirty(&transaction, book).and_then(|()| transaction.commit());
+        match (committed, moves) {
+            (Ok(()), Some(moves)) => moves.finish(self.files.as_ref()),
+            (Ok(()), None) => {}
+            (Err(error), moves) => {
+                if let Some(moves) = moves {
+                    moves.undo(self.files.as_ref());
+                }
+                return Err(error.into());
+            }
+        }
         Ok(())
     }
+}
+
+/// Whether a change can affect the book's folder and file names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Folders {
+    /// The change alters the title or first author: rename folder and files to match.
+    Relocate,
+    /// The change does not affect names.
+    Keep,
 }
 
 /// Link `book` to exactly `values` (in order), creating values that do not exist yet and

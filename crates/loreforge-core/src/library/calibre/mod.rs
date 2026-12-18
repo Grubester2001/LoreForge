@@ -10,12 +10,18 @@
 //! * Every metadata change records the book in `metadata_dirtied` and bumps `last_modified`, which
 //!   is how Calibre knows to rewrite the book's `metadata.opf` backup.
 //! * A library whose schema is newer than LoreForge knows is opened read-only.
+//! * Changing a title or first author renames the book's folder and files the way Calibre would
+//!   (see [`layout`]).
 
+mod files;
+pub mod layout;
 mod read;
+mod relocate;
 mod write;
 
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use jiff::Timestamp;
@@ -23,6 +29,7 @@ use rusqlite::functions::FunctionFlags;
 use rusqlite::{Connection, OpenFlags};
 use thiserror::Error;
 
+use self::files::{LibraryFiles, OsFiles};
 use crate::library::ids::BookId;
 use crate::library::sort::title_sort;
 
@@ -66,6 +73,15 @@ pub enum LibraryError {
     /// The book id does not exist.
     #[error("book {0} does not exist")]
     BookNotFound(BookId),
+    /// Another folder already has the name a book's folder must be renamed to.
+    #[error("cannot move the book folder: {path} already exists")]
+    PathConflict {
+        /// The folder in the way.
+        path: PathBuf,
+    },
+    /// Moving or renaming a book's files failed.
+    #[error("could not move the book's files")]
+    Io(#[from] std::io::Error),
     /// The underlying database reported an error.
     #[error("library database error")]
     Database(#[from] rusqlite::Error),
@@ -76,6 +92,9 @@ pub enum LibraryError {
 pub struct CalibreLibrary {
     root: PathBuf,
     conn: Connection,
+    /// `Arc<dyn Trait>`: a shared pointer to any type implementing the trait (here the real file
+    /// system, or an in-memory fake in tests), chosen at runtime.
+    files: Arc<dyn LibraryFiles>,
     mode: OpenMode,
     schema_version: i32,
 }
@@ -118,13 +137,14 @@ impl CalibreLibrary {
             OpenMode::ReadOnly => OpenFlags::SQLITE_OPEN_READ_ONLY,
         } | OpenFlags::SQLITE_OPEN_NO_MUTEX;
         let conn = Connection::open_with_flags(&database, flags)?;
-        Self::from_connection(conn, root.to_path_buf(), mode)
+        Self::from_connection(conn, root.to_path_buf(), Arc::new(OsFiles), mode)
     }
 
     /// Wrap an already open connection. Used by [`Self::open`] and by tests on in-memory databases.
     fn from_connection(
         conn: Connection,
         root: PathBuf,
+        files: Arc<dyn LibraryFiles>,
         requested: OpenMode,
     ) -> Result<Self, LibraryError> {
         conn.busy_timeout(BUSY_TIMEOUT)?;
@@ -154,6 +174,7 @@ impl CalibreLibrary {
         Ok(Self {
             root,
             conn,
+            files,
             mode,
             schema_version,
         })
@@ -235,6 +256,7 @@ fn format_timestamp(timestamp: Timestamp) -> String {
 
 #[cfg(test)]
 pub(crate) mod test_support {
+    pub use super::files::memory::MemoryFiles;
     use super::*;
 
     /// Core tables and triggers of a real Calibre 9.20 library.
@@ -243,11 +265,23 @@ pub(crate) mod test_support {
 
     /// An empty in-memory library with Calibre's schema.
     pub fn empty_library() -> CalibreLibrary {
+        empty_library_with_files().0
+    }
+
+    /// An empty in-memory library plus the in-memory file system it uses.
+    pub fn empty_library_with_files() -> (CalibreLibrary, Arc<MemoryFiles>) {
         let conn = Connection::open_in_memory().expect("in-memory database opens");
         conn.execute_batch(CALIBRE_SCHEMA)
             .expect("fixture schema is valid SQL");
-        CalibreLibrary::from_connection(conn, PathBuf::from("memory"), OpenMode::ReadWrite)
-            .expect("fixture schema is a library")
+        let files = Arc::new(MemoryFiles::default());
+        let library = CalibreLibrary::from_connection(
+            conn,
+            PathBuf::from("library"),
+            files.clone(),
+            OpenMode::ReadWrite,
+        )
+        .expect("fixture schema is a library");
+        (library, files)
     }
 }
 
@@ -269,7 +303,12 @@ mod tests {
     fn database_without_books_table_is_not_a_library() -> Result<(), LibraryError> {
         let conn = Connection::open_in_memory()?;
 
-        let result = CalibreLibrary::from_connection(conn, PathBuf::new(), OpenMode::ReadWrite);
+        let result = CalibreLibrary::from_connection(
+            conn,
+            PathBuf::new(),
+            Arc::new(OsFiles),
+            OpenMode::ReadWrite,
+        );
 
         assert!(matches!(result, Err(LibraryError::NotALibrary { .. })));
         Ok(())
@@ -292,7 +331,12 @@ mod tests {
             NEWEST_KNOWN_SCHEMA + 1
         ))?;
 
-        let library = CalibreLibrary::from_connection(conn, PathBuf::new(), OpenMode::ReadWrite)?;
+        let library = CalibreLibrary::from_connection(
+            conn,
+            PathBuf::new(),
+            Arc::new(OsFiles),
+            OpenMode::ReadWrite,
+        )?;
 
         assert_eq!(library.mode(), OpenMode::ReadOnly);
         Ok(())
