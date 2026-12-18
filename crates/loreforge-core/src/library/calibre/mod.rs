@@ -8,13 +8,16 @@
 //! * Calibre's database triggers call custom SQL functions (`title_sort`, `uuid4`). They are
 //!   registered on every connection with Calibre-compatible behaviour.
 //! * Every metadata change records the book in `metadata_dirtied` and bumps `last_modified`, which
-//!   is how Calibre knows to rewrite the book's `metadata.opf` backup.
+//!   is how Calibre knows to rewrite the book's `metadata.opf` backup. LoreForge then writes that
+//!   backup itself, in Calibre's format, and clears the mark (see [`CalibreLibrary::backup_metadata`]).
 //! * A library whose schema is newer than LoreForge knows is opened read-only.
 //! * Changing a title or first author renames the book's folder and files the way Calibre would
 //!   (see [`layout`]).
 
+mod backup;
 mod files;
 pub mod layout;
+mod opf;
 mod read;
 mod relocate;
 mod write;
@@ -29,6 +32,7 @@ use rusqlite::functions::FunctionFlags;
 use rusqlite::{Connection, OpenFlags};
 use thiserror::Error;
 
+pub use self::backup::{BackupSummary, OPF_FILE};
 use self::files::{LibraryFiles, OsFiles};
 use crate::library::ids::BookId;
 use crate::library::sort::title_sort;
@@ -79,8 +83,8 @@ pub enum LibraryError {
         /// The folder in the way.
         path: PathBuf,
     },
-    /// Moving or renaming a book's files failed.
-    #[error("could not move the book's files")]
+    /// Moving, renaming or writing a file in the library folder failed.
+    #[error("file operation in the library folder failed")]
     Io(#[from] std::io::Error),
     /// The underlying database reported an error.
     #[error("library database error")]

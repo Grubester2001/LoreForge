@@ -297,7 +297,7 @@ mod tests {
         let (mut library, files) = library_with_dune();
         let before = files.paths();
         *files
-            .fail_rename_to
+            .fail_path
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = Some(PathBuf::from(
             "library/Frank Herbert/Dune Messiah (1)/Dune Messiah - Frank Herbert.txt",

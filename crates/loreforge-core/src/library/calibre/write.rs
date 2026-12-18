@@ -4,8 +4,8 @@
 //! also records the book as dirty (see [`mark_dirty`]) and, like Calibre, deletes authors, tags,
 //! series, publishers, ratings and languages that no book uses any more.
 //!
-//! Changing a book's title or authors does not yet rename its folder; Calibre accepts folders
-//! whose names no longer match, and renaming arrives with the folder-layout work.
+//! Changing a book's title or first author also renames its folder and files the way Calibre
+//! would. After each change the book's `metadata.opf` backup is rewritten.
 
 use jiff::Timestamp;
 use rusqlite::types::FromSql;
@@ -376,7 +376,8 @@ impl CalibreLibrary {
         })
     }
 
-    /// Run `apply` on `book` inside one transaction, then mark the book dirty and commit.
+    /// Run `apply` on `book` inside one transaction, mark the book dirty and commit, then write
+    /// its `metadata.opf` backup.
     ///
     /// Shared by every setter: checks the library is writable and the book exists first, and
     /// rolls everything back if any step fails (the transaction is dropped without commit). With
@@ -416,6 +417,7 @@ impl CalibreLibrary {
                 return Err(error.into());
             }
         }
+        self.backup_after_change(book);
         Ok(())
     }
 }

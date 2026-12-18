@@ -2,31 +2,108 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use rusqlite::Row;
+use rusqlite::{Connection, Row};
 
 use super::{CalibreLibrary, LibraryError, author_name_from_db, parse_timestamp};
 use crate::library::ids::BookId;
 use crate::library::model::{Author, Book, BookFile, Rating, SeriesEntry};
 
-const BOOKS_SQL: &str = "SELECT id, title, sort, timestamp, pubdate, author_sort, path, uuid, \
-    has_cover, last_modified FROM books ORDER BY id";
-const AUTHORS_SQL: &str = "SELECT link.book, authors.id, authors.name, authors.sort \
-    FROM books_authors_link AS link JOIN authors ON authors.id = link.author ORDER BY link.id";
-const TAGS_SQL: &str = "SELECT link.book, tags.name \
-    FROM books_tags_link AS link JOIN tags ON tags.id = link.tag ORDER BY link.id";
-const SERIES_SQL: &str = "SELECT link.book, series.id, series.name, books.series_index \
-    FROM books_series_link AS link JOIN series ON series.id = link.series \
-    JOIN books ON books.id = link.book";
-const PUBLISHERS_SQL: &str = "SELECT link.book, publishers.name \
-    FROM books_publishers_link AS link JOIN publishers ON publishers.id = link.publisher";
-const RATINGS_SQL: &str = "SELECT link.book, ratings.rating \
-    FROM books_ratings_link AS link JOIN ratings ON ratings.id = link.rating";
-const LANGUAGES_SQL: &str = "SELECT link.book, languages.lang_code \
-    FROM books_languages_link AS link JOIN languages ON languages.id = link.lang_code \
-    ORDER BY link.book, link.item_order, link.id";
-const IDENTIFIERS_SQL: &str = "SELECT book, type, val FROM identifiers";
-const COMMENTS_SQL: &str = "SELECT book, text FROM comments";
-const FILES_SQL: &str = "SELECT book, format, uncompressed_size, name FROM data ORDER BY id";
+/// One query of the loader: `select` must start with the book id column, and `book_column` names
+/// that column so the query can be narrowed to a single book.
+#[derive(Debug, Clone, Copy)]
+struct Query {
+    select: &'static str,
+    book_column: &'static str,
+    /// `ORDER BY` terms, or empty for no particular order.
+    order: &'static str,
+}
+
+impl Query {
+    /// The SQL text for `scope`; a single book is selected through parameter `?1`.
+    fn sql(self, scope: Scope) -> String {
+        let Self {
+            select,
+            book_column,
+            order,
+        } = self;
+        let filter = match scope {
+            Scope::All => String::new(),
+            Scope::Book(_) => format!(" WHERE {book_column} = ?1"),
+        };
+        let order = if order.is_empty() {
+            String::new()
+        } else {
+            format!(" ORDER BY {order}")
+        };
+        format!("{select}{filter}{order}")
+    }
+}
+
+/// Which books to load.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Scope {
+    All,
+    Book(BookId),
+}
+
+const BOOKS: Query = Query {
+    select: "SELECT id, title, sort, timestamp, pubdate, author_sort, path, uuid, has_cover, \
+        last_modified FROM books",
+    book_column: "id",
+    order: "id",
+};
+const AUTHORS: Query = Query {
+    select: "SELECT link.book, authors.id, authors.name, authors.sort \
+        FROM books_authors_link AS link JOIN authors ON authors.id = link.author",
+    book_column: "link.book",
+    order: "link.id",
+};
+const TAGS: Query = Query {
+    select: "SELECT link.book, tags.name FROM books_tags_link AS link \
+        JOIN tags ON tags.id = link.tag",
+    book_column: "link.book",
+    order: "link.id",
+};
+const SERIES: Query = Query {
+    select: "SELECT link.book, series.id, series.name, books.series_index \
+        FROM books_series_link AS link JOIN series ON series.id = link.series \
+        JOIN books ON books.id = link.book",
+    book_column: "link.book",
+    order: "",
+};
+const PUBLISHERS: Query = Query {
+    select: "SELECT link.book, publishers.name FROM books_publishers_link AS link \
+        JOIN publishers ON publishers.id = link.publisher",
+    book_column: "link.book",
+    order: "",
+};
+const RATINGS: Query = Query {
+    select: "SELECT link.book, ratings.rating FROM books_ratings_link AS link \
+        JOIN ratings ON ratings.id = link.rating",
+    book_column: "link.book",
+    order: "",
+};
+const LANGUAGES: Query = Query {
+    select: "SELECT link.book, languages.lang_code FROM books_languages_link AS link \
+        JOIN languages ON languages.id = link.lang_code",
+    book_column: "link.book",
+    order: "link.book, link.item_order, link.id",
+};
+const IDENTIFIERS: Query = Query {
+    select: "SELECT book, type, val FROM identifiers",
+    book_column: "book",
+    order: "",
+};
+const COMMENTS: Query = Query {
+    select: "SELECT book, text FROM comments",
+    book_column: "book",
+    order: "",
+};
+const FILES: Query = Query {
+    select: "SELECT book, format, uncompressed_size, name FROM data",
+    book_column: "book",
+    order: "id",
+};
 
 impl CalibreLibrary {
     /// Load every book in the library with all of its standard metadata.
@@ -42,7 +119,31 @@ impl CalibreLibrary {
     ///
     /// Returns [`LibraryError::Database`] if a query fails.
     pub fn books(&self) -> Result<Vec<Book>, LibraryError> {
-        let mut books = self.load_book_rows()?;
+        self.load(Scope::All)
+    }
+
+    /// Load one book with all of its standard metadata.
+    ///
+    /// # Arguments
+    ///
+    /// * `id` - The book to load.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LibraryError::BookNotFound`] if no book has this id, and
+    /// [`LibraryError::Database`] if a query fails.
+    pub fn book(&self, id: BookId) -> Result<Book, LibraryError> {
+        self.load(Scope::Book(id))?
+            .pop()
+            .ok_or(LibraryError::BookNotFound(id))
+    }
+
+    /// Load the books in `scope`.
+    fn load(&self, scope: Scope) -> Result<Vec<Book>, LibraryError> {
+        // One snapshot for all queries: consistent even if Calibre writes meanwhile, and the file
+        // lock is taken once instead of once per query.
+        let _snapshot = ReadSnapshot::begin(&self.conn)?;
+        let mut books = self.load_book_rows(scope)?;
         // Map each id to its position in `books`, so related rows attach in O(1).
         let positions: HashMap<BookId, usize> = books
             .iter()
@@ -53,10 +154,11 @@ impl CalibreLibrary {
             library: self,
             books: &mut books,
             positions: &positions,
+            scope,
         };
 
         loader.attach(
-            AUTHORS_SQL,
+            AUTHORS,
             |row| {
                 Ok(Author {
                     id: row.get(1)?,
@@ -66,9 +168,9 @@ impl CalibreLibrary {
             },
             |book, author| book.authors.push(author),
         )?;
-        loader.attach(TAGS_SQL, |row| row.get(1), |book, tag| book.tags.push(tag))?;
+        loader.attach(TAGS, |row| row.get(1), |book, tag| book.tags.push(tag))?;
         loader.attach(
-            SERIES_SQL,
+            SERIES,
             |row| {
                 Ok(SeriesEntry {
                     id: row.get(1)?,
@@ -79,34 +181,34 @@ impl CalibreLibrary {
             |book, entry| book.series = Some(entry),
         )?;
         loader.attach(
-            PUBLISHERS_SQL,
+            PUBLISHERS,
             |row| row.get(1),
             |book, name| book.publisher = Some(name),
         )?;
         loader.attach(
-            RATINGS_SQL,
+            RATINGS,
             |row| row.get::<_, Option<u8>>(1),
             |book, half_stars| book.rating = half_stars.and_then(Rating::from_half_stars),
         )?;
         loader.attach(
-            LANGUAGES_SQL,
+            LANGUAGES,
             |row| row.get(1),
             |book, code| book.languages.push(code),
         )?;
         loader.attach(
-            IDENTIFIERS_SQL,
+            IDENTIFIERS,
             |row| Ok((row.get(1)?, row.get(2)?)),
             |book, (scheme, value)| {
                 book.identifiers.insert(scheme, value);
             },
         )?;
         loader.attach(
-            COMMENTS_SQL,
+            COMMENTS,
             |row| row.get(1),
             |book, text| book.comments = Some(text),
         )?;
         loader.attach(
-            FILES_SQL,
+            FILES,
             |row| {
                 Ok(BookFile {
                     format: row.get(1)?,
@@ -122,17 +224,58 @@ impl CalibreLibrary {
     }
 
     /// Read the `books` table itself; related tables are attached afterwards.
-    fn load_book_rows(&self) -> Result<Vec<Book>, LibraryError> {
-        let count: i64 = self
-            .conn
-            .query_row("SELECT COUNT(*) FROM books", [], |row| row.get(0))?;
-        let mut books = Vec::with_capacity(usize::try_from(count).unwrap_or_default());
-        let mut statement = self.conn.prepare_cached(BOOKS_SQL)?;
-        let mut rows = statement.query([])?;
+    fn load_book_rows(&self, scope: Scope) -> Result<Vec<Book>, LibraryError> {
+        let capacity = match scope {
+            Scope::All => {
+                let count: i64 = self
+                    .conn
+                    .query_row("SELECT COUNT(*) FROM books", [], |row| row.get(0))?;
+                usize::try_from(count).unwrap_or_default()
+            }
+            Scope::Book(_) => 1,
+        };
+        let mut books = Vec::with_capacity(capacity);
+        let mut statement = self.conn.prepare_cached(&BOOKS.sql(scope))?;
+        let mut rows = scope.query(&mut statement)?;
         while let Some(row) = rows.next()? {
             books.push(book_from_row(row)?);
         }
         Ok(books)
+    }
+}
+
+/// Keeps every query of one load inside a single read transaction until dropped.
+///
+/// A savepoint rather than `BEGIN`, because it also nests inside a transaction that is already
+/// open (as when a backup loads the book it is about to write).
+struct ReadSnapshot<'connection>(&'connection Connection);
+
+impl<'connection> ReadSnapshot<'connection> {
+    fn begin(conn: &'connection Connection) -> rusqlite::Result<Self> {
+        conn.execute_batch("SAVEPOINT loreforge_read")?;
+        Ok(Self(conn))
+    }
+}
+
+/// `Drop` runs when the value goes out of scope, like a Python context manager's `__exit__`.
+impl Drop for ReadSnapshot<'_> {
+    fn drop(&mut self) {
+        // Nothing was written, so releasing cannot lose data; a failure here only means SQLite
+        // already ended the transaction.
+        let _ = self.0.execute_batch("RELEASE loreforge_read");
+    }
+}
+
+impl Scope {
+    /// Run `statement`, binding the book id when the scope is a single book.
+    fn query<'statement>(
+        self,
+        statement: &'statement mut rusqlite::CachedStatement<'_>,
+    ) -> rusqlite::Result<rusqlite::Rows<'statement>> {
+        match self {
+            Self::All => statement.query([]),
+            Self::Book(id) => statement.query([id]),
+        }
     }
 }
 
@@ -175,19 +318,20 @@ struct Loader<'a> {
     library: &'a CalibreLibrary,
     books: &'a mut Vec<Book>,
     positions: &'a HashMap<BookId, usize>,
+    scope: Scope,
 }
 
 impl Loader<'_> {
-    /// Run `sql` (whose first column is the book id), convert each row with `read`, and hand the
-    /// result to `apply` together with its book. Rows for unknown books are skipped.
+    /// Run `query` (whose first column is the book id), convert each row with `read`, and hand
+    /// the result to `apply` together with its book. Rows for unknown books are skipped.
     fn attach<T>(
         &mut self,
-        sql: &str,
+        query: Query,
         read: impl Fn(&Row<'_>) -> rusqlite::Result<T>,
         apply: impl Fn(&mut Book, T),
     ) -> Result<(), LibraryError> {
-        let mut statement = self.library.conn.prepare_cached(sql)?;
-        let mut rows = statement.query([])?;
+        let mut statement = self.library.conn.prepare_cached(&query.sql(self.scope))?;
+        let mut rows = self.scope.query(&mut statement)?;
         while let Some(row) = rows.next()? {
             let book_id: BookId = row.get(0)?;
             if let Some(&position) = self.positions.get(&book_id) {
@@ -272,5 +416,28 @@ mod tests {
         assert_eq!(untagged.series, None);
         assert_eq!(untagged.rating, None);
         Ok(())
+    }
+
+    #[test]
+    fn single_book_matches_full_load() -> Result<(), LibraryError> {
+        let library = empty_library();
+        library.conn.execute_batch(DUNE)?;
+        let all = library.books()?;
+
+        let dune = library.book(BookId::new(1))?;
+        let untagged = library.book(BookId::new(2))?;
+
+        assert_eq!(dune, all[0]);
+        assert_eq!(untagged, all[1]);
+        Ok(())
+    }
+
+    #[test]
+    fn single_missing_book_is_reported() {
+        let library = empty_library();
+
+        let result = library.book(BookId::new(7));
+
+        assert!(matches!(result, Err(LibraryError::BookNotFound(id)) if id == BookId::new(7)));
     }
 }

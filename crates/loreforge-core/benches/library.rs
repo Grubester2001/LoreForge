@@ -2,7 +2,8 @@
 //!
 //! Builds a 100,000-book library (each book with two authors, three tags, a series, a publisher,
 //! a rating, a language, an identifier, a description and a file) and measures opening it and
-//! loading every book. The roadmap budget for this is under 2 seconds.
+//! loading every book (roadmap budget: under 2 seconds), and loading a single book, which every
+//! edit does to write the book's `metadata.opf` backup.
 //!
 //! Run with `cargo bench -p loreforge-core --bench library`.
 
@@ -12,6 +13,7 @@ use std::time::Duration;
 
 use criterion::{Criterion, criterion_group, criterion_main};
 use loreforge_core::library::calibre::{CalibreLibrary, DATABASE_FILE, OpenMode};
+use loreforge_core::library::ids::BookId;
 use rusqlite::{Connection, params};
 
 const BOOK_COUNT: i64 = 100_000;
@@ -133,6 +135,16 @@ fn bench_load_library(c: &mut Criterion) {
             let library =
                 CalibreLibrary::open(folder.path(), OpenMode::ReadOnly).expect("open library");
             black_box(library.books().expect("load books"))
+        });
+    });
+    let library = CalibreLibrary::open(folder.path(), OpenMode::ReadOnly).expect("open library");
+    group.bench_function("load_one_book", |b| {
+        b.iter(|| {
+            black_box(
+                library
+                    .book(BookId::new(BOOK_COUNT / 2))
+                    .expect("load book"),
+            )
         });
     });
     group.finish();

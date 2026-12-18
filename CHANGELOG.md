@@ -19,6 +19,11 @@ All notable changes to LoreForge are recorded here. The format follows
 - Changing a book's title or first author renames its folder and files the way Calibre does
   (`Author/Title (id)/Title - Author.ext`, ASCII-only, length-limited, safe on Windows). If any
   step fails, completed renames are reversed and the database change is rolled back.
+- Every change rewrites the book's `metadata.opf` backup in Calibre's own format, so Calibre's
+  `restore_database` can rebuild the library from it (verified against Calibre 9.20).
+  `CalibreLibrary::backup_metadata` catches up on books changed elsewhere. Libraries that use
+  custom columns or user categories leave backups to Calibre until LoreForge supports them.
+- `CalibreLibrary::book` loads a single book.
 - Calibre-compatible title and author sort keys, checked against Calibre 9.20's output.
 - Typed ids (`BookId`, `AuthorId`, `SeriesId`) and the `Book` record.
 - Opt-in round-trip tests against a real Calibre install (`LOREFORGE_CALIBREDB`), and a benchmark
@@ -38,5 +43,8 @@ All notable changes to LoreForge are recorded here. The format follows
 
 ### Fixed
 
+- Loading books reads from one database snapshot, so a write by Calibre in the middle of a load
+  can no longer produce a half-updated book; this also makes loading one book about 7 times
+  faster.
 - The CI benchmark job no longer runs unit-test targets, which rejected criterion's
   `--save-baseline` option.

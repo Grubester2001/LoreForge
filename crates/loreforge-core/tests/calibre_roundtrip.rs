@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use loreforge_core::library::calibre::{CalibreLibrary, DATABASE_FILE, OpenMode};
+use loreforge_core::library::calibre::{CalibreLibrary, DATABASE_FILE, OPF_FILE, OpenMode};
 use loreforge_core::library::ids::BookId;
 use loreforge_core::library::model::Rating;
 use serde_json::Value;
@@ -131,17 +131,7 @@ fn calibre_reads_loreforge_changes() {
         .expect("set published");
     drop(library);
 
-    let listing = run_calibredb(
-        &root,
-        &[
-            "list",
-            "--fields",
-            "title,authors,author_sort,tags,series,series_index,publisher,rating,languages,\
-             identifiers,comments,pubdate",
-            "--for-machine",
-        ],
-    );
-    let books: Value = serde_json::from_str(&listing).expect("calibredb prints JSON");
+    let books = calibre_listing(&root);
     let calibre_book = &books[0];
     assert_eq!(calibre_book["title"], "The Dune Chronicles");
     assert_eq!(calibre_book["authors"], "Frank Herbert & Smith, John");
@@ -170,7 +160,20 @@ fn calibre_reads_loreforge_changes() {
             .is_file(),
         "book file moved to Calibre's naming"
     );
-    assert!(folder.join("metadata.opf").is_file(), "OPF backup moved");
+    let backup = std::fs::read_to_string(folder.join(OPF_FILE)).expect("backup in book folder");
+    assert!(backup.contains("<dc:title>The Dune Chronicles</dc:title>"));
+    assert!(
+        backup.contains("opf:file-as=\"LoreForge\""),
+        "written by LoreForge"
+    );
+    let marked: i64 = rusqlite::Connection::open(root.join(DATABASE_FILE))
+        .and_then(|conn| {
+            conn.query_row("SELECT COUNT(*) FROM metadata_dirtied", [], |row| {
+                row.get(0)
+            })
+        })
+        .expect("count marked books");
+    assert_eq!(marked, 0, "every change backed up");
     assert!(
         !root.join("Frank Herbert/Dune (1)").exists(),
         "old folder gone"
@@ -186,4 +189,27 @@ fn calibre_reads_loreforge_changes() {
         problems.is_empty(),
         "check_library found problems: {problems:?}"
     );
+
+    // Calibre rebuilds the database from the backups alone; nothing may be lost on the way.
+    run_calibredb(&root, &["restore_database", "--really-do-it"]);
+    assert_eq!(
+        calibre_listing(&root),
+        books,
+        "restored from LoreForge's backups"
+    );
+}
+
+/// Every standard field of every book, as `calibredb list` reports it.
+fn calibre_listing(library: &Path) -> Value {
+    let listing = run_calibredb(
+        library,
+        &[
+            "list",
+            "--fields",
+            "title,authors,author_sort,tags,series,series_index,publisher,rating,languages,\
+             identifiers,comments,pubdate,uuid",
+            "--for-machine",
+        ],
+    );
+    serde_json::from_str(&listing).expect("calibredb prints JSON")
 }
