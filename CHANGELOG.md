@@ -8,6 +8,15 @@ All notable changes to LoreForge are recorded here. The format follows
 
 ### Added
 
+- Calibre library access in `loreforge-core`: open a library read-write or read-only (newer
+  schemas fall back to read-only), load every book with its authors, tags, series, publisher,
+  rating, languages, identifiers, description and files, and change titles, authors and tags.
+  Changes follow Calibre's conventions (journal mode untouched, `metadata_dirtied` and
+  `last_modified` updated, commas in author names stored as `|`, unused authors and tags removed).
+- Calibre-compatible title and author sort keys, checked against Calibre 9.20's output.
+- Typed ids (`BookId`, `AuthorId`, `SeriesId`) and the `Book` record.
+- Opt-in round-trip tests against a real Calibre install (`LOREFORGE_CALIBREDB`), and a benchmark
+  that loads a 100,000-book library.
 - Cargo workspace with `loreforge-core` (library) and `loreforge-gui` (desktop app) crates,
   pinned toolchain, and shared lint settings.
 - Desktop window with Dark (default), Light, Dark Blue and Gray themes, and Ctrl + scroll-wheel
@@ -20,3 +29,8 @@ All notable changes to LoreForge are recorded here. The format follows
 - GitHub Actions CI: format, clippy, docs, and tests plus release builds on Windows x86-64,
   Linux x86-64 and Linux ARM64; benchmark baselines on `main`.
 - Dual MIT / Apache-2.0 licensing, README and `.env.example`.
+
+### Fixed
+
+- The CI benchmark job no longer runs unit-test targets, which rejected criterion's
+  `--save-baseline` option.

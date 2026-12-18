@@ -1,0 +1,144 @@
+//! Round trips through a real Calibre installation.
+//!
+//! Ignored by default because they need Calibre. Run with:
+//!
+//! ```sh
+//! LOREFORGE_CALIBREDB="C:/Program Files/Calibre2/calibredb.exe" \
+//!     cargo test -p loreforge-core --test calibre_roundtrip -- --ignored
+//! ```
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+use loreforge_core::library::calibre::{CalibreLibrary, DATABASE_FILE, OpenMode};
+use loreforge_core::library::ids::BookId;
+use serde_json::Value;
+
+/// Calibre refuses to run two `calibredb` processes at once, so these tests take turns.
+static CALIBRE_TURN: Mutex<()> = Mutex::new(());
+
+/// Wait for exclusive use of Calibre for the rest of the test.
+fn calibre_turn() -> MutexGuard<'static, ()> {
+    CALIBRE_TURN.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Path to `calibredb`, from the `LOREFORGE_CALIBREDB` environment variable.
+fn calibredb() -> PathBuf {
+    std::env::var_os("LOREFORGE_CALIBREDB")
+        .map(PathBuf::from)
+        .expect("set LOREFORGE_CALIBREDB to the calibredb executable")
+}
+
+/// Run calibredb against `library` and return its standard output.
+fn run_calibredb(library: &Path, args: &[&str]) -> String {
+    let output = Command::new(calibredb())
+        .args(args)
+        .arg("--library-path")
+        .arg(library)
+        .output()
+        .expect("calibredb runs");
+    assert!(
+        output.status.success(),
+        "calibredb {args:?} failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).expect("calibredb prints UTF-8")
+}
+
+/// A new Calibre library holding one book added by Calibre itself.
+fn calibre_library_with_one_book() -> tempfile::TempDir {
+    let folder = tempfile::tempdir().expect("temp dir");
+    let book = folder.path().join("dune.txt");
+    std::fs::write(&book, "It was a dark and stormy night.").expect("write sample book");
+    let library = folder.path().join("lib");
+    run_calibredb(
+        &library,
+        &[
+            "add",
+            "--title",
+            "Dune",
+            "--authors",
+            "Frank Herbert",
+            "--tags",
+            "scifi",
+            book.to_str().expect("UTF-8 temp path"),
+        ],
+    );
+    folder
+}
+
+#[test]
+#[ignore = "needs Calibre: set LOREFORGE_CALIBREDB"]
+fn opening_and_reading_leaves_the_database_unchanged() {
+    let _turn = calibre_turn();
+    let folder = calibre_library_with_one_book();
+    let root = folder.path().join("lib");
+    let before = std::fs::read(root.join(DATABASE_FILE)).expect("read database");
+
+    let library = CalibreLibrary::open(&root, OpenMode::ReadWrite).expect("open library");
+    let books = library.books().expect("load books");
+    drop(library);
+
+    assert_eq!(books.len(), 1);
+    assert_eq!(books[0].title, "Dune");
+    assert_eq!(
+        std::fs::read(root.join(DATABASE_FILE)).expect("reread"),
+        before
+    );
+}
+
+#[test]
+#[ignore = "needs Calibre: set LOREFORGE_CALIBREDB"]
+fn calibre_reads_loreforge_changes() {
+    let _turn = calibre_turn();
+    let folder = calibre_library_with_one_book();
+    let root = folder.path().join("lib");
+    let book = BookId::new(1);
+
+    let mut library = CalibreLibrary::open(&root, OpenMode::ReadWrite).expect("open library");
+    library
+        .set_title(book, "The Dune Chronicles")
+        .expect("set title");
+    library
+        .set_authors(book, &["Frank Herbert", "Smith, John"])
+        .expect("set authors");
+    library
+        .set_tags(book, &["desert", "classic"])
+        .expect("set tags");
+    drop(library);
+
+    let listing = run_calibredb(
+        &root,
+        &[
+            "list",
+            "--fields",
+            "title,authors,author_sort,tags",
+            "--for-machine",
+        ],
+    );
+    let books: Value = serde_json::from_str(&listing).expect("calibredb prints JSON");
+    let calibre_book = &books[0];
+    assert_eq!(calibre_book["title"], "The Dune Chronicles");
+    assert_eq!(calibre_book["authors"], "Frank Herbert & Smith, John");
+    assert_eq!(calibre_book["author_sort"], "Herbert, Frank & Smith, John");
+    let mut tags: Vec<&str> = calibre_book["tags"]
+        .as_array()
+        .expect("tags array")
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    tags.sort_unstable();
+    assert_eq!(tags, ["classic", "desert"]);
+
+    // Problems are printed one CSV line each; the only other output is a progress message.
+    let report = run_calibredb(&root, &["check_library", "--csv"]);
+    let problems: Vec<&str> = report
+        .lines()
+        .filter(|line| !line.trim().is_empty() && !line.starts_with("Vacuuming"))
+        .collect();
+    assert!(
+        problems.is_empty(),
+        "check_library found problems: {problems:?}"
+    );
+}

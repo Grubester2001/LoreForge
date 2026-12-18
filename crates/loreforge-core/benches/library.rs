@@ -1,0 +1,142 @@
+//! Benchmarks for loading a large Calibre library.
+//!
+//! Builds a 100,000-book library (each book with two authors, three tags, a series, a publisher,
+//! a rating, a language, an identifier, a description and a file) and measures opening it and
+//! loading every book. The roadmap budget for this is under 2 seconds.
+//!
+//! Run with `cargo bench -p loreforge-core --bench library`.
+
+use std::hint::black_box;
+use std::path::Path;
+use std::time::Duration;
+
+use criterion::{Criterion, criterion_group, criterion_main};
+use loreforge_core::library::calibre::{CalibreLibrary, DATABASE_FILE, OpenMode};
+use rusqlite::{Connection, params};
+
+const BOOK_COUNT: i64 = 100_000;
+const AUTHOR_COUNT: i64 = 20_000;
+const TAG_COUNT: i64 = 500;
+const SERIES_COUNT: i64 = 5_000;
+const SCHEMA: &str = include_str!("../tests/fixtures/calibre_core_schema.sql");
+
+/// Write a synthetic library to `root`. Triggers are dropped because they call Calibre's SQL
+/// functions, which only `CalibreLibrary` registers, and sort keys are written directly instead.
+fn build_library(root: &Path) -> rusqlite::Result<()> {
+    let mut conn = Connection::open(root.join(DATABASE_FILE))?;
+    conn.execute_batch(SCHEMA)?;
+    conn.execute_batch(
+        "DROP TRIGGER books_insert_trg; DROP TRIGGER books_update_trg;
+         DROP TRIGGER books_pages_link_create_trigger; DROP TRIGGER series_insert_trg;
+         DROP TRIGGER series_update_trg;",
+    )?;
+    let transaction = conn.transaction()?;
+    for author in 1..=AUTHOR_COUNT {
+        transaction.execute(
+            "INSERT INTO authors(id, name, sort) VALUES (?1, ?2, ?3)",
+            params![
+                author,
+                format!("Author {author}"),
+                format!("{author}, Author")
+            ],
+        )?;
+    }
+    for tag in 1..=TAG_COUNT {
+        transaction.execute(
+            "INSERT INTO tags(id, name) VALUES (?1, ?2)",
+            params![tag, format!("tag {tag}")],
+        )?;
+    }
+    for series in 1..=SERIES_COUNT {
+        transaction.execute(
+            "INSERT INTO series(id, name, sort) VALUES (?1, ?2, ?2)",
+            params![series, format!("Series {series}")],
+        )?;
+    }
+    transaction.execute_batch(
+        "INSERT INTO publishers(id, name) VALUES (1, 'Ace');
+         INSERT INTO ratings(id, rating) VALUES (1, 8);
+         INSERT INTO languages(id, lang_code) VALUES (1, 'eng');",
+    )?;
+    {
+        let mut book_row = transaction.prepare(
+            "INSERT INTO books(id, title, sort, timestamp, pubdate, series_index, author_sort,
+                               path, uuid, has_cover, last_modified)
+             VALUES (?1, ?2, ?2, '2026-12-18 01:01:11.616909+00:00',
+                     '2001-01-01 00:00:00+00:00', 1.0, ?3, ?4, ?5, 1,
+                     '2026-12-18 01:01:13.320339+00:00')",
+        )?;
+        let mut related = transaction
+            .prepare("INSERT INTO books_authors_link(book, author) VALUES (?1, ?2), (?1, ?3);")?;
+        let mut tags = transaction.prepare(
+            "INSERT INTO books_tags_link(book, tag) VALUES (?1, ?2), (?1, ?3), (?1, ?4)",
+        )?;
+        let mut rest =
+            transaction.prepare("INSERT INTO books_series_link(book, series) VALUES (?1, ?2)")?;
+        let mut singles = transaction
+            .prepare("INSERT INTO books_publishers_link(book, publisher) VALUES (?1, 1)")?;
+        let mut ratings =
+            transaction.prepare("INSERT INTO books_ratings_link(book, rating) VALUES (?1, 1)")?;
+        let mut languages = transaction
+            .prepare("INSERT INTO books_languages_link(book, lang_code) VALUES (?1, 1)")?;
+        let mut identifiers = transaction
+            .prepare("INSERT INTO identifiers(book, type, val) VALUES (?1, 'isbn', ?2)")?;
+        let mut comments = transaction.prepare(
+            "INSERT INTO comments(book, text) VALUES (?1, '<p>A long description.</p>')",
+        )?;
+        let mut files = transaction.prepare(
+            "INSERT INTO data(book, format, uncompressed_size, name) VALUES (?1, 'EPUB', 1048576, ?2)",
+        )?;
+        for book in 1..=BOOK_COUNT {
+            let first_author = book % AUTHOR_COUNT + 1;
+            let second_author = (book + AUTHOR_COUNT / 2) % AUTHOR_COUNT + 1;
+            let author_sort = format!("{first_author}, Author & {second_author}, Author");
+            book_row.execute(params![
+                book,
+                format!("Book {book}"),
+                author_sort,
+                format!("Author {first_author}/Book {book} ({book})"),
+                format!("00000000-0000-4000-8000-{book:012}"),
+            ])?;
+            related.execute(params![book, first_author, second_author])?;
+            tags.execute(params![
+                book,
+                book % TAG_COUNT + 1,
+                (book + 1) % TAG_COUNT + 1,
+                (book + 2) % TAG_COUNT + 1
+            ])?;
+            rest.execute(params![book, book % SERIES_COUNT + 1])?;
+            singles.execute([book])?;
+            ratings.execute([book])?;
+            languages.execute([book])?;
+            identifiers.execute(params![book, format!("978{book:010}")])?;
+            comments.execute([book])?;
+            files.execute(params![
+                book,
+                format!("Book {book} - Author {first_author}")
+            ])?;
+        }
+    }
+    transaction.commit()
+}
+
+fn bench_load_library(c: &mut Criterion) {
+    let folder = tempfile::tempdir().expect("temp dir");
+    build_library(folder.path()).expect("build synthetic library");
+
+    let mut group = c.benchmark_group("library_100k");
+    group
+        .sample_size(10)
+        .measurement_time(Duration::from_secs(20));
+    group.bench_function("open_and_load_all_books", |b| {
+        b.iter(|| {
+            let library =
+                CalibreLibrary::open(folder.path(), OpenMode::ReadOnly).expect("open library");
+            black_box(library.books().expect("load books"))
+        });
+    });
+    group.finish();
+}
+
+criterion_group!(benches, bench_load_library);
+criterion_main!(benches);

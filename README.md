@@ -4,8 +4,9 @@ LoreForge is a native e-book and audiobook library manager written in Rust, insp
 [Calibre](https://calibre-ebook.com/). It aims to open existing Calibre libraries, and it treats
 audiobooks as first-class books: same library, same metadata, same devices.
 
-**Status:** Phase 0 (foundation). The app opens an empty library window; library features begin in
-Phase 1. The roadmap and checklist live in the shared LoreForge Roadmap & Checklist document.
+**Status:** Phase 1 (library core) in progress. `loreforge-core` can read Calibre libraries and
+edit titles, authors and tags; the desktop app does not show a library yet. The roadmap and
+checklist live in the shared LoreForge Roadmap & Checklist document.
 
 ## Platforms
 
@@ -59,11 +60,21 @@ cargo bench --workspace
 cargo doc --workspace --no-deps --open
 ```
 
+Round-trip tests against a real Calibre installation are skipped by default. To run them, point
+`LOREFORGE_CALIBREDB` at `calibredb`:
+
+```sh
+LOREFORGE_CALIBREDB="C:/Program Files/Calibre2/calibredb.exe" \
+    cargo test -p loreforge-core --test calibre_roundtrip -- --ignored
+```
+
+Calibre allows only one of its programs to use a library at a time, so close Calibre first.
+
 ### Layout
 
 | Path | Contents |
 | --- | --- |
-| `crates/loreforge-core` | Shared library: services used by every binary (logging today) |
+| `crates/loreforge-core` | Shared library: Calibre library access, sort rules, logging |
 | `apps/loreforge-gui` | Desktop app (`egui`/`eframe`), builds the `loreforge` executable |
 | `assets/icons` | App icon: multi-size `.ico` (embedded in the Windows exe) and 256 px PNG |
 | `assets/linux` | `.desktop` launcher entry for Linux packaging |

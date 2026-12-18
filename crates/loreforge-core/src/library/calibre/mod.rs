@@ -1,0 +1,338 @@
+//! Read and write Calibre libraries (a folder holding `metadata.db` plus one folder per book).
+//!
+//! LoreForge works on the library in place, following Calibre's own conventions so that Calibre
+//! can keep using it:
+//!
+//! * The journal mode is never changed. Calibre libraries use SQLite's rollback journal, and
+//!   switching to WAL would leave `-wal`/`-shm` files Calibre does not expect on network drives.
+//! * Calibre's database triggers call custom SQL functions (`title_sort`, `uuid4`). They are
+//!   registered on every connection with Calibre-compatible behaviour.
+//! * Every metadata change records the book in `metadata_dirtied` and bumps `last_modified`, which
+//!   is how Calibre knows to rewrite the book's `metadata.opf` backup.
+//! * A library whose schema is newer than LoreForge knows is opened read-only.
+
+mod read;
+mod write;
+
+use std::borrow::Cow;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use jiff::Timestamp;
+use rusqlite::functions::FunctionFlags;
+use rusqlite::{Connection, OpenFlags};
+use thiserror::Error;
+
+use crate::library::ids::BookId;
+use crate::library::sort::title_sort;
+
+/// File name of the library database inside a library folder.
+pub const DATABASE_FILE: &str = "metadata.db";
+
+/// Newest `PRAGMA user_version` LoreForge has been verified against (Calibre 9.20).
+pub const NEWEST_KNOWN_SCHEMA: i32 = 28;
+
+/// How long to wait for a lock held by another program (such as a running Calibre) before failing.
+const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Calibre's placeholder for "no date": any year at or before this is treated as unset.
+const UNDEFINED_DATE_YEAR: i16 = 101;
+
+/// How a library should be opened.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum OpenMode {
+    /// Allow metadata changes.
+    #[default]
+    ReadWrite,
+    /// Never modify the library.
+    ReadOnly,
+}
+
+/// Errors from opening, reading or changing a Calibre library.
+#[derive(Debug, Error)]
+pub enum LibraryError {
+    /// The folder has no `metadata.db`, or the database has no `books` table.
+    #[error("{path} is not a Calibre library")]
+    NotALibrary {
+        /// The folder or database that was checked.
+        path: PathBuf,
+    },
+    /// A change was requested on a library opened read-only.
+    #[error("the library is open read-only")]
+    ReadOnly,
+    /// The book id does not exist.
+    #[error("book {0} does not exist")]
+    BookNotFound(BookId),
+    /// The underlying database reported an error.
+    #[error("library database error")]
+    Database(#[from] rusqlite::Error),
+}
+
+/// An open Calibre library.
+#[derive(Debug)]
+pub struct CalibreLibrary {
+    root: PathBuf,
+    conn: Connection,
+    mode: OpenMode,
+    schema_version: i32,
+}
+
+impl CalibreLibrary {
+    /// Open the Calibre library stored in `root`.
+    ///
+    /// Opening never modifies the library. A library whose schema is newer than
+    /// [`NEWEST_KNOWN_SCHEMA`] is opened read-only even if `mode` asks for read-write; check
+    /// [`Self::mode`].
+    ///
+    /// # Arguments
+    ///
+    /// * `root` - The library folder, the one that contains `metadata.db`.
+    /// * `mode` - Whether changes will be made.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LibraryError::NotALibrary`] if `root` holds no Calibre database, and
+    /// [`LibraryError::Database`] if SQLite cannot open or read it.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use loreforge_core::library::calibre::{CalibreLibrary, OpenMode};
+    ///
+    /// let library = CalibreLibrary::open("C:/Books/Calibre Library", OpenMode::ReadOnly)?;
+    /// println!("{} books", library.books()?.len());
+    /// # Ok::<(), loreforge_core::library::calibre::LibraryError>(())
+    /// ```
+    pub fn open(root: impl AsRef<Path>, mode: OpenMode) -> Result<Self, LibraryError> {
+        let root = root.as_ref();
+        let database = root.join(DATABASE_FILE);
+        if !database.is_file() {
+            return Err(LibraryError::NotALibrary { path: database });
+        }
+        // `|` combines bit flags. Without SQLITE_OPEN_CREATE a missing file is an error.
+        let flags = match mode {
+            OpenMode::ReadWrite => OpenFlags::SQLITE_OPEN_READ_WRITE,
+            OpenMode::ReadOnly => OpenFlags::SQLITE_OPEN_READ_ONLY,
+        } | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        let conn = Connection::open_with_flags(&database, flags)?;
+        Self::from_connection(conn, root.to_path_buf(), mode)
+    }
+
+    /// Wrap an already open connection. Used by [`Self::open`] and by tests on in-memory databases.
+    fn from_connection(
+        conn: Connection,
+        root: PathBuf,
+        requested: OpenMode,
+    ) -> Result<Self, LibraryError> {
+        conn.busy_timeout(BUSY_TIMEOUT)?;
+        register_sql_functions(&conn)?;
+
+        let has_books: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'books')",
+            [],
+            |row| row.get(0),
+        )?;
+        if !has_books {
+            return Err(LibraryError::NotALibrary { path: root });
+        }
+
+        let schema_version: i32 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        let mode = if schema_version > NEWEST_KNOWN_SCHEMA {
+            tracing::warn!(
+                schema_version,
+                newest_known = NEWEST_KNOWN_SCHEMA,
+                "library was written by a newer Calibre; opening read-only"
+            );
+            OpenMode::ReadOnly
+        } else {
+            requested
+        };
+
+        Ok(Self {
+            root,
+            conn,
+            mode,
+            schema_version,
+        })
+    }
+
+    /// The library folder.
+    #[must_use]
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// The mode the library is actually open in (see [`Self::open`]).
+    #[must_use]
+    pub const fn mode(&self) -> OpenMode {
+        self.mode
+    }
+
+    /// The database schema version (`PRAGMA user_version`).
+    #[must_use]
+    pub const fn schema_version(&self) -> i32 {
+        self.schema_version
+    }
+
+    /// Fail with [`LibraryError::ReadOnly`] unless changes are allowed.
+    const fn ensure_writable(&self) -> Result<(), LibraryError> {
+        match self.mode {
+            OpenMode::ReadWrite => Ok(()),
+            OpenMode::ReadOnly => Err(LibraryError::ReadOnly),
+        }
+    }
+}
+
+/// Register the custom SQL functions that Calibre's triggers call.
+fn register_sql_functions(conn: &Connection) -> rusqlite::Result<()> {
+    let deterministic = FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC;
+    conn.create_scalar_function("title_sort", 1, deterministic, |context| {
+        let title: Option<String> = context.get(0)?;
+        Ok(title.map(|title| title_sort(&title).into_owned()))
+    })?;
+    conn.create_scalar_function("uuid4", 0, FunctionFlags::SQLITE_UTF8, |_context| {
+        Ok(uuid::Uuid::new_v4().to_string())
+    })
+}
+
+/// Calibre stores a comma inside an author name as `|`, because it uses commas to separate
+/// names in its interface. Convert a display name to the stored form.
+fn author_name_to_db(name: &str) -> Cow<'_, str> {
+    if name.contains(',') {
+        Cow::Owned(name.replace(',', "|"))
+    } else {
+        Cow::Borrowed(name)
+    }
+}
+
+/// Convert a stored author name back to its display form (see [`author_name_to_db`]).
+fn author_name_from_db(name: String) -> String {
+    if name.contains('|') {
+        name.replace('|', ",")
+    } else {
+        name
+    }
+}
+
+/// Parse a timestamp as Calibre stores it, e.g. `2026-12-18 01:01:11.616909+00:00`.
+///
+/// Returns `None` for unparseable text and for Calibre's "undefined date" placeholder (year 101).
+fn parse_timestamp(text: &str) -> Option<Timestamp> {
+    let timestamp: Timestamp = text.parse().ok()?;
+    let year = timestamp.to_zoned_datetime(jiff::tz::TimeZone::UTC).year();
+    (year > UNDEFINED_DATE_YEAR).then_some(timestamp)
+}
+
+/// Format a timestamp the way Calibre stores it: UTC with microseconds and a `+00:00` offset.
+fn format_timestamp(timestamp: Timestamp) -> String {
+    timestamp
+        .strftime("%Y-%m-%d %H:%M:%S%.6f+00:00")
+        .to_string()
+}
+
+#[cfg(test)]
+pub(crate) mod test_support {
+    use super::*;
+
+    /// Core tables and triggers of a real Calibre 9.20 library.
+    pub const CALIBRE_SCHEMA: &str =
+        include_str!("../../../tests/fixtures/calibre_core_schema.sql");
+
+    /// An empty in-memory library with Calibre's schema.
+    pub fn empty_library() -> CalibreLibrary {
+        let conn = Connection::open_in_memory().expect("in-memory database opens");
+        conn.execute_batch(CALIBRE_SCHEMA)
+            .expect("fixture schema is valid SQL");
+        CalibreLibrary::from_connection(conn, PathBuf::from("memory"), OpenMode::ReadWrite)
+            .expect("fixture schema is a library")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::test_support::{CALIBRE_SCHEMA, empty_library};
+    use super::*;
+
+    #[test]
+    fn missing_database_is_not_a_library() {
+        let folder = tempfile::tempdir().expect("temp dir");
+
+        let result = CalibreLibrary::open(folder.path(), OpenMode::ReadOnly);
+
+        assert!(matches!(result, Err(LibraryError::NotALibrary { .. })));
+    }
+
+    #[test]
+    fn database_without_books_table_is_not_a_library() -> Result<(), LibraryError> {
+        let conn = Connection::open_in_memory()?;
+
+        let result = CalibreLibrary::from_connection(conn, PathBuf::new(), OpenMode::ReadWrite);
+
+        assert!(matches!(result, Err(LibraryError::NotALibrary { .. })));
+        Ok(())
+    }
+
+    #[test]
+    fn known_schema_opens_as_requested() {
+        let library = empty_library();
+
+        assert_eq!(library.mode(), OpenMode::ReadWrite);
+        assert_eq!(library.schema_version(), NEWEST_KNOWN_SCHEMA);
+    }
+
+    #[test]
+    fn newer_schema_falls_back_to_read_only() -> Result<(), LibraryError> {
+        let conn = Connection::open_in_memory()?;
+        conn.execute_batch(CALIBRE_SCHEMA)?;
+        conn.execute_batch(&format!(
+            "PRAGMA user_version = {};",
+            NEWEST_KNOWN_SCHEMA + 1
+        ))?;
+
+        let library = CalibreLibrary::from_connection(conn, PathBuf::new(), OpenMode::ReadWrite)?;
+
+        assert_eq!(library.mode(), OpenMode::ReadOnly);
+        Ok(())
+    }
+
+    #[test]
+    fn insert_trigger_uses_registered_functions() -> Result<(), LibraryError> {
+        let library = empty_library();
+
+        library
+            .conn
+            .execute("INSERT INTO books(title) VALUES ('The Hobbit')", [])?;
+        let (sort, uuid): (String, String) =
+            library
+                .conn
+                .query_row("SELECT sort, uuid FROM books", [], |row| {
+                    Ok((row.get(0)?, row.get(1)?))
+                })?;
+
+        assert_eq!(sort, "Hobbit, The");
+        assert!(uuid::Uuid::parse_str(&uuid).is_ok(), "{uuid}");
+        Ok(())
+    }
+
+    #[test]
+    fn author_commas_are_stored_as_pipes() {
+        assert_eq!(author_name_to_db("Smith, John"), "Smith| John");
+        assert_eq!(author_name_from_db("Smith| John".to_owned()), "Smith, John");
+        assert!(matches!(author_name_to_db("John Smith"), Cow::Borrowed(_)));
+    }
+
+    #[test]
+    fn timestamps_round_trip_in_calibre_format() {
+        let text = "2026-12-18 01:01:11.616909+00:00";
+
+        let parsed = parse_timestamp(text).expect("valid timestamp");
+
+        assert_eq!(format_timestamp(parsed), text);
+    }
+
+    #[test]
+    fn undefined_date_placeholder_is_none() {
+        assert_eq!(parse_timestamp("0101-01-01 00:00:00+00:00"), None);
+        assert_eq!(parse_timestamp("not a date"), None);
+    }
+}
