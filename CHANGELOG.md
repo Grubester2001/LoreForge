@@ -117,6 +117,14 @@ All notable changes to LoreForge are recorded here. The format follows
   pointers, Kindle settings) are kept, and in joint files the KF8 header is updated too, which
   Calibre leaves stale. Books with DRM can be read but not changed. Reading takes about
   30 microseconds and rewriting a 20 MB book about 33 ms.
+- Comic metadata: `comic::read_metadata` reads the ComicBookInfo document in the archive
+  comment of CBZ (ZIP) and CBR (RAR 4 and RAR 5) files the way Calibre's `ebook-meta` does,
+  down to which malformed values make Calibre ignore the whole document (verified against
+  Calibre 9.20 with 32 crafted archives). `comic::write_metadata` replaces the document in a
+  CBZ's comment in place, keeping other keys and non-author credits; only the end of the file
+  changes, so a 20 MB archive is updated in about 9 ms. CBR files are read-only, and RAR
+  comments that are compressed are reported as unsupported.
+- `FormatError::Unsupported` for format features LoreForge cannot handle.
 - Criterion benchmarks for PDF metadata: reading a 20 MB PDF with 2,000 pages takes about
   0.2 ms and writing an update about 30 ms (most of it flushing the file to disk).
 

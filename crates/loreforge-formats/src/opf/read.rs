@@ -8,7 +8,7 @@ use loreforge_core::library::model::Rating;
 
 use super::tree::{Element, Package};
 use crate::dates::parse_date;
-use crate::values::{collapse, language_code, split_authors, valid_isbn};
+use crate::values::{calibre_rating, collapse, language_code, split_authors, valid_isbn};
 use crate::{BookMetadata, ReadContext, Series};
 
 /// Identifier schemes that name the file itself rather than the book.
@@ -290,22 +290,9 @@ fn published(package: &Package, context: &ReadContext) -> Option<jiff::Timestamp
     parse_date(&chosen.text, &zone, context.today)
 }
 
-/// Calibre's half-star rating; zero or less means unrated, more than ten is capped.
+/// The `calibre:rating` meta (see [`calibre_rating`]).
 fn rating(package: &Package) -> Option<Rating> {
-    let value: f64 = meta(package, "calibre:rating")?.trim().parse().ok()?;
-    let rounded = value.round();
-    // NaN fails every comparison, so it is checked first.
-    if rounded.is_nan() || rounded < 1.0 {
-        return None;
-    }
-    // Clamped to 1..=10 first, so the conversion is exact.
-    #[expect(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        reason = "clamped to 1..=10"
-    )]
-    let half_stars = rounded.min(f64::from(Rating::MAX_HALF_STARS)) as u8;
-    Rating::from_half_stars(half_stars)
+    calibre_rating(meta(package, "calibre:rating")?.trim().parse().ok()?)
 }
 
 /// A `dc:identifier` as `(scheme, value)`, or `None` for one Calibre does not read as an

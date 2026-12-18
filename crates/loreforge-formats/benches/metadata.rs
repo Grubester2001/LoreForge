@@ -1,10 +1,11 @@
-//! Benchmarks for EPUB, PDF and MOBI metadata.
+//! Benchmarks for EPUB, PDF, MOBI and comic (CBZ) metadata.
 //!
 //! Measures reading and writing the metadata of a package document typical of a Calibre-made
 //! EPUB 3 (every field set, plus a 300-item manifest), and rewriting the metadata of a 20 MB
 //! EPUB, which copies every other entry without recompressing it. For PDF: reading and
 //! writing (an appended update) the metadata of a 20 MB file with 2,000 pages. For MOBI:
 //! reading and rewriting the metadata of a 20 MB joint MOBI/KF8 book with 5,000 text records.
+//! For CBZ: reading and replacing the `ComicBookInfo` comment of a 20 MB archive of 400 pages.
 //!
 //! Run with `cargo bench -p loreforge-formats --bench metadata`.
 
@@ -17,7 +18,7 @@ use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
 use jiff::Timestamp;
 use loreforge_formats::ReadContext;
 use loreforge_formats::opf::{read_metadata, write_metadata};
-use loreforge_formats::{BookMetadata, epub, mobi, pdf};
+use loreforge_formats::{BookMetadata, comic, epub, mobi, pdf};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
@@ -235,5 +236,42 @@ fn mobi_benchmarks(criterion: &mut Criterion) {
     });
 }
 
-criterion_group!(benches, opf_benchmarks, pdf_benchmarks, mobi_benchmarks);
+fn comic_benchmarks(criterion: &mut Criterion) {
+    let folder = tempfile::tempdir().expect("temp dir");
+    let path = folder.path().join("issue.cbz");
+    let mut writer = ZipWriter::new(std::fs::File::create(&path).expect("create CBZ"));
+    let page = vec![0x5a_u8; 50_000];
+    for number in 0..400 {
+        let options = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+        writer
+            .start_file(format!("{number:03}.jpg"), options)
+            .expect("page");
+        writer.write_all(&page).expect("page data");
+    }
+    writer
+        .set_raw_comment(
+            br#"{"ComicBookInfo/1.0": {"title": "Watchmen", "series": "Watchmen", "volume": 1,
+            "credits": [{"person": "Moore, Alan", "role": "Writer"}], "tags": ["a", "b"]}}"#
+                .to_vec()
+                .into_boxed_slice(),
+        )
+        .expect("short comment");
+    writer.finish().expect("finish CBZ");
+    let metadata = comic::read_metadata(&path).expect("readable CBZ");
+
+    criterion.bench_function("comic_read_metadata_20mb", |bench| {
+        bench.iter(|| comic::read_metadata(black_box(&path)));
+    });
+    criterion.bench_function("comic_write_metadata_20mb", |bench| {
+        bench.iter(|| comic::write_metadata(black_box(&path), &metadata));
+    });
+}
+
+criterion_group!(
+    benches,
+    opf_benchmarks,
+    pdf_benchmarks,
+    mobi_benchmarks,
+    comic_benchmarks
+);
 criterion_main!(benches);

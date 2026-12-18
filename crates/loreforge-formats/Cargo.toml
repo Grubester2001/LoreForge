@@ -26,6 +26,8 @@ memchr = "2.8.4"
 # HTML entities appear in MOBI titles.
 quick-xml = { version = "0.42", features = ["escape-html"] }
 regex = "1"
+# ComicBookInfo metadata is JSON; key order is kept so rewritten comments stay familiar.
+serde_json = { version = "1", features = ["preserve_order"] }
 sha2 = "0.11.3"
 thiserror = "2"
 tracing = "0.1"

@@ -5,6 +5,7 @@
 #![allow(dead_code)]
 
 pub mod mobi;
+pub mod rar;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;

@@ -26,6 +26,15 @@ pub enum FormatError {
         /// Why it cannot be opened.
         reason: &'static str,
     },
+    /// The file uses a feature of its format that LoreForge cannot handle, e.g. a compressed
+    /// RAR comment or writing to a RAR archive.
+    #[error("unsupported {format} feature: {reason}")]
+    Unsupported {
+        /// The format, e.g. "CBR".
+        format: &'static str,
+        /// What is not supported.
+        reason: &'static str,
+    },
     /// The file lacks a part the format requires, e.g. an EPUB without a package document.
     #[error("not a valid {format}: {reason}")]
     Invalid {

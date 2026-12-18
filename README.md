@@ -9,7 +9,8 @@ edit every standard metadata field and custom column (keeping book folders and `
 backups in step the way Calibre does), add books with duplicate detection, and search with
 Calibre's search language, including saved searches, virtual libraries and user categories,
 and add books dropped into a watched folder. Phase 2 (metadata) has started: `loreforge-formats`
-reads and writes the metadata embedded in EPUB, PDF, MOBI and AZW3 files. The desktop app does not show a library
+reads and writes the metadata embedded in EPUB, PDF, MOBI, AZW3 and CBZ files, and reads CBR
+comics. The desktop app does not show a library
 yet. The roadmap and checklist live in the shared LoreForge Roadmap & Checklist document.
 
 ## Platforms
@@ -85,7 +86,7 @@ LOREFORGE_REAL_LIBRARY="C:/Users/me/Calibre Library" \
     cargo test -p loreforge-core --test calibre_roundtrip -- --ignored real_library
 ```
 
-The EPUB, PDF and MOBI metadata tests compare LoreForge with Calibre's `ebook-meta`, found next
+The EPUB, PDF, MOBI and comic metadata tests compare LoreForge with Calibre's `ebook-meta`, found next
 to `calibredb`. Set `LOREFORGE_REAL_BOOKS` to a folder of your own books to check every EPUB and
 PDF in it as well, and MOBI, AZW3 and joint MOBI/KF8 files that Calibre's `ebook-convert` makes
 from each EPUB; the tests work on temporary copies:
@@ -94,7 +95,7 @@ from each EPUB; the tests work on temporary copies:
 LOREFORGE_CALIBREDB="C:/Program Files/Calibre2/calibredb.exe" \
 LOREFORGE_REAL_BOOKS="C:/Users/me/Books" \
     cargo test -p loreforge-formats --test calibre_epub --test calibre_pdf \
-        --test calibre_mobi -- --ignored
+        --test calibre_mobi --test calibre_comic -- --ignored
 ```
 
 ### Layout
@@ -102,7 +103,7 @@ LOREFORGE_REAL_BOOKS="C:/Users/me/Books" \
 | Path | Contents |
 | --- | --- |
 | `crates/loreforge-core` | Shared library: Calibre library access, sort rules, logging |
-| `crates/loreforge-formats` | Metadata embedded in book files (EPUB, PDF, MOBI/AZW3) |
+| `crates/loreforge-formats` | Metadata embedded in book files (EPUB, PDF, MOBI/AZW3, CBZ/CBR) |
 | `apps/loreforge-gui` | Desktop app (`egui`/`eframe`), builds the `loreforge` executable |
 | `assets/icons` | App icon: multi-size `.ico` (embedded in the Windows exe) and 256 px PNG |
 | `assets/linux` | `.desktop` launcher entry for Linux packaging |

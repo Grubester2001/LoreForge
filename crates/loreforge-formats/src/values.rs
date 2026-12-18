@@ -2,6 +2,7 @@
 
 use std::sync::LazyLock;
 
+use loreforge_core::library::model::Rating;
 use regex::Regex;
 
 /// `and` or `with` between two names, as Calibre's `string_to_authors` reads it.
@@ -45,6 +46,24 @@ pub(crate) fn language_code(tag: &str) -> Option<String> {
     // Anything else, or a code that does not exist, may be a language's name.
     code.or_else(|| isolang::Language::from_name_lowercase(primary))
         .map(|language| language.to_639_3().to_owned())
+}
+
+/// A rating on Calibre's 0-10 (half-star) scale, rounded; below one half star means unrated
+/// and more than ten is capped, as Calibre's OPF reader treats it.
+pub(crate) fn calibre_rating(value: f64) -> Option<Rating> {
+    let rounded = value.round();
+    // NaN fails every comparison, so it is checked first.
+    if rounded.is_nan() || rounded < 1.0 {
+        return None;
+    }
+    // Clamped to 1..=10 first, so the conversion is exact.
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "clamped to 1..=10"
+    )]
+    let half_stars = rounded.min(f64::from(Rating::MAX_HALF_STARS)) as u8;
+    Rating::from_half_stars(half_stars)
 }
 
 /// Calibre's `check_isbn`: the digits (and `X`) of `text`, if they form a valid ISBN that is
@@ -122,6 +141,15 @@ mod tests {
         assert_eq!(split("P; Q"), ["P; Q"]);
         assert_eq!(split("Andrew Sandwith"), ["Andrew Sandwith"]);
         assert_eq!(split("  "), Vec::<String>::new());
+    }
+
+    #[test]
+    fn ratings_round_and_cap() {
+        let half_stars = |value| calibre_rating(value).map(Rating::half_stars);
+        assert_eq!(half_stars(4.4), Some(4));
+        assert_eq!(half_stars(11.0), Some(10));
+        assert_eq!(half_stars(0.4), None);
+        assert_eq!(half_stars(f64::NAN), None);
     }
 
     #[test]
