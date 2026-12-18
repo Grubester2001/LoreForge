@@ -35,6 +35,9 @@ pub enum FormatError {
         /// What is not supported.
         reason: &'static str,
     },
+    /// An image (such as a cover) could not be decoded or encoded.
+    #[error("image could not be processed: {0}")]
+    Image(String),
     /// The file lacks a part the format requires, e.g. an EPUB without a package document.
     #[error("not a valid {format}: {reason}")]
     Invalid {

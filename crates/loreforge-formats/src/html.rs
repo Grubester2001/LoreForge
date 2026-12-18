@@ -172,7 +172,7 @@ fn read(bytes: &[u8], context: &ReadContext) -> BookMetadata {
 /// The text of an HTML document: decoded by its byte-order mark, else the encoding it
 /// declares, else as UTF-8 if it is valid UTF-8 (a character cut off at the end aside) and as
 /// Windows-1252 if not.
-fn decode(bytes: &[u8]) -> Cow<'_, str> {
+pub(crate) fn decode(bytes: &[u8]) -> Cow<'_, str> {
     if let Some((encoding, bom_length)) = Encoding::for_bom(bytes) {
         return encoding.decode_without_bom_handling(&bytes[bom_length..]).0;
     }

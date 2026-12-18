@@ -159,6 +159,24 @@ All notable changes to LoreForge are recorded here. The format follows
 - OPF documents in the legacy OPF 1 layout Calibre writes into TXTZ and HTMLZ archives (a root
   `<metadata>`, `<dc-metadata>`, capitalised names and unprefixed `role` and `scheme`) are read
   and written, matching Calibre's lenient reading of them.
+- Cover extraction: `read_cover` in the `epub`, `mobi`, `comic`, `fb2`, `docx` and `extz`
+  modules returns the cover image Calibre would pick, as a `cover::Cover` whose format is
+  sniffed from its bytes (verified byte for byte against Calibre 9.20's `ebook-meta
+  --get-cover` with crafted books and the formats converted from real EPUBs).
+  - EPUB: the OPF cover (cover-image item, `cover` meta, or an image first in the spine, with
+    Calibre's separate rules for EPUB 2 and EPUB 3 packages), else a first page that is just a
+    picture (a JPEG, an SVG wrapping one image, or an HTML page with one image and no text). An
+    encrypted cover gives none.
+  - MOBI and AZW3: the image record named by the EXTH cover offset, re-encoded as a JPEG at most
+    1650 x 2200 the way Calibre saves it (a JPEG that already fits is kept as it is).
+  - FB2: the coverpage's binary, decoded as leniently as Calibre does.
+  - DOCX: the first picture in the document shaped like a cover.
+  - CBZ: the first page in Calibre's natural sort order.
+  - TXTZ and HTMLZ: the image the archive's OPF names.
+  Reading a cover from a 20 MB book takes about 0.4 ms for EPUB, 35 microseconds for MOBI,
+  0.2 ms for CBZ, 4 ms for DOCX and 50 ms for FB2 (the whole file is parsed). PDF, CBR and CB7
+  covers and EPUB title pages that would need rendering are not supported yet.
+- `FormatError::Image` for images that cannot be decoded or re-encoded.
 - `FormatError::Unsupported` for format features LoreForge cannot handle.
 - Criterion benchmarks for PDF metadata: reading a 20 MB PDF with 2,000 pages takes about
   0.2 ms and writing an update about 30 ms (most of it flushing the file to disk).

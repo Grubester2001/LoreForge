@@ -20,8 +20,14 @@ mod write;
 
 use std::path::Path;
 
-use self::book::{Database, Header, invalid};
+use self::book::{Database, Header, invalid, read_u32};
+use crate::cover::{Cover, ImageFormat, as_jpeg};
 use crate::{BookMetadata, FormatError, ReadContext};
+
+/// Where record 0 holds the index of the book's first image record.
+const FIRST_IMAGE_INDEX: usize = 0x6C;
+/// The EXTH record holding the cover's position among the image records.
+const EXTH_COVER_OFFSET: u32 = 201;
 
 /// Read the metadata of the MOBI, AZW or AZW3 book at `path`, reading dates in the system time
 /// zone.
@@ -65,6 +71,79 @@ pub fn read_metadata_with(path: &Path, context: &ReadContext) -> Result<BookMeta
     }
     let record0 = database.record(0)?;
     Ok(read::read(&Header::parse(&record0), context))
+}
+
+/// Read the cover image of the MOBI, AZW or AZW3 book at `path`, as Calibre's
+/// `ebook-meta --get-cover` finds it.
+///
+/// The cover is the image record the EXTH cover offset points to (counted from the first image
+/// record), else the first image record. It must be a JPEG, GIF, PNG, BMP or WebP image, and
+/// is returned as JPEG as Calibre returns it: a JPEG no larger than 1650 by 2200 pixels as
+/// stored, anything else shrunk to fit and converted.
+///
+/// # Arguments
+///
+/// * `path` - The book file.
+///
+/// # Returns
+///
+/// The cover, or `None` if the book has no usable cover image.
+///
+/// # Errors
+///
+/// As [`read_metadata`].
+///
+/// # Examples
+///
+/// ```no_run
+/// use std::path::Path;
+///
+/// if let Some(cover) = loreforge_formats::mobi::read_cover(Path::new("book.azw3"))? {
+///     std::fs::write("cover.jpg", cover.data())?;
+/// }
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+pub fn read_cover(path: &Path) -> Result<Option<Cover>, FormatError> {
+    let mut database = Database::open(path)?;
+    if database.offsets.len() < 2 {
+        return Ok(None);
+    }
+    let record0 = database.record(0)?;
+    let header = Header::parse(&record0);
+    // Record 0 of an old Palm DOC book is too short to name images.
+    let Some(first_image) = read_u32(&record0, FIRST_IMAGE_INDEX).filter(|_| record0.len() > 16)
+    else {
+        return Ok(None);
+    };
+    // The last offset record wins; "none" (0xFFFFFFFF) does not count.
+    let offset = header.exth.as_ref().and_then(|records| {
+        records
+            .iter()
+            .filter(|record| record.kind == EXTH_COVER_OFFSET)
+            .filter_map(|record| read_u32(record.content, 0))
+            .rfind(|&offset| offset != u32::MAX)
+    });
+    let index = u64::from(first_image) + u64::from(offset.unwrap_or(0));
+    let Some(data) = usize::try_from(index)
+        .ok()
+        .filter(|&index| index < database.offsets.len())
+        .map(|index| database.record(index))
+        .transpose()?
+    else {
+        return Ok(None);
+    };
+    let usable = matches!(
+        ImageFormat::sniff(&data),
+        Some(
+            ImageFormat::Jpeg
+                | ImageFormat::Gif
+                | ImageFormat::Png
+                | ImageFormat::Bmp
+                | ImageFormat::Webp
+        )
+    );
+    // Calibre skips a cover it cannot convert.
+    Ok(usable.then(|| as_jpeg(data).ok()).flatten().map(Cover::new))
 }
 
 /// Write `metadata` into the MOBI, AZW or AZW3 book at `path`.

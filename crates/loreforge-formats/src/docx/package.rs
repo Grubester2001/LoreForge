@@ -5,9 +5,9 @@ use std::io::{Read, Seek};
 
 use encoding_rs::UTF_8;
 use zip::ZipArchive;
-use zip::result::ZipError;
 
 use crate::FormatError;
+use crate::archive::entry_bytes;
 use crate::tree::parse_root;
 use crate::xml::decode_xml;
 
@@ -130,13 +130,5 @@ pub(super) fn part_text<R: Read + Seek>(
     archive: &mut ZipArchive<R>,
     name: &str,
 ) -> Result<Option<String>, FormatError> {
-    let mut entry = match archive.by_name(name) {
-        Ok(entry) => entry,
-        Err(ZipError::FileNotFound) => return Ok(None),
-        Err(error) => return Err(error.into()),
-    };
-    // `size()` only sizes the buffer, so a wrong value is harmless.
-    let mut bytes = Vec::with_capacity(usize::try_from(entry.size()).unwrap_or(0));
-    entry.read_to_end(&mut bytes)?;
-    Ok(Some(decode_xml(&bytes, UTF_8).into_owned()))
+    Ok(entry_bytes(archive, name)?.map(|bytes| decode_xml(&bytes, UTF_8).into_owned()))
 }

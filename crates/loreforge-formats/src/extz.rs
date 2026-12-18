@@ -13,8 +13,11 @@ use encoding_rs::UTF_8;
 use jiff::Timestamp;
 use zip::ZipArchive;
 
-use crate::archive::copy_changing;
+use crate::archive::{copy_changing, entry_bytes};
+use crate::cover::Cover;
+use crate::cover::opf::{Lenient, major_version};
 use crate::replace::replace_file;
+use crate::tree::parse_root;
 use crate::xml::decode_xml;
 use crate::{BookMetadata, FormatError, ReadContext, opf};
 
@@ -57,6 +60,76 @@ pub fn read_metadata_with(path: &Path, context: &ReadContext) -> Result<BookMeta
     let mut archive = ZipArchive::new(BufReader::new(File::open(path)?))?;
     let (_, package) = package(&mut archive)?;
     opf::read_metadata(&package, context)
+}
+
+/// Read the cover image of the TXTZ or HTMLZ archive at `path`, as Calibre's
+/// `ebook-meta --get-cover` finds it.
+///
+/// The OPF document names the cover: its raster cover, else a guide cover that the manifest
+/// lists as an image, else a `<meta name="cover">` or guide link ending in `.jpg`, `.jpeg` or
+/// `.png`, else the `<cover-relpath-from-base>` Calibre's own TXTZ output writes. The link is
+/// looked up from the root of the archive, and the bytes are returned as stored.
+///
+/// # Arguments
+///
+/// * `path` - The `.txtz` or `.htmlz` file.
+///
+/// # Returns
+///
+/// The cover, or `None` if the archive names none or the entry it names is missing.
+///
+/// # Errors
+///
+/// As [`read_metadata`].
+///
+/// # Examples
+///
+/// ```no_run
+/// use std::path::Path;
+///
+/// let cover = loreforge_formats::extz::read_cover(Path::new("story.htmlz"))?;
+/// println!("has a cover: {}", cover.is_some());
+/// # Ok::<(), loreforge_formats::FormatError>(())
+/// ```
+pub fn read_cover(path: &Path) -> Result<Option<Cover>, FormatError> {
+    let mut archive = ZipArchive::new(BufReader::new(File::open(path)?))?;
+    let (_, package) = package(&mut archive)?;
+    let root = parse_root(&package, "the OPF package")?;
+    let Some(link) = cover_link(&Lenient::new(&root), major_version(&root)) else {
+        return Ok(None);
+    };
+    Ok(entry_bytes(&mut archive, &link)?.map(Cover::new))
+}
+
+/// The archive path of the cover a package names, in Calibre's order.
+fn cover_link(package: &Lenient<'_>, version: u32) -> Option<String> {
+    /// Whether a link ends in an extension Calibre accepts for these fallbacks.
+    fn is_picture(link: &str) -> bool {
+        let extension = link.rsplit('.').next().unwrap_or_default().to_lowercase();
+        matches!(extension.as_str(), "jpeg" | "jpg" | "png")
+    }
+    if let Some(link) = package
+        .raster_cover(version)
+        .or_else(|| package.guide_raster_cover())
+        .filter(|link| !link.is_empty())
+    {
+        return Some(link.to_owned());
+    }
+    if let Some(link) = package
+        .cover_meta_contents()
+        .into_iter()
+        .find(|link| is_picture(link))
+    {
+        return Some(link.to_owned());
+    }
+    if let Some(link) = package
+        .guide_covers()
+        .into_iter()
+        .find(|link| is_picture(link))
+    {
+        return Some(link.into_owned());
+    }
+    package.cover_relpath()
 }
 
 /// Replace the metadata of the TXTZ or HTMLZ archive at `path`.
@@ -150,6 +223,62 @@ mod tests {
         let mut text = String::new();
         archive.by_name("index.txt")?.read_to_string(&mut text)?;
         assert_eq!(text, "Once upon a time.");
+        Ok(())
+    }
+
+    /// An archive of `entries` at `path`.
+    fn write_archive(path: &Path, entries: &[(&str, &[u8])]) -> Result<(), FormatError> {
+        let mut writer = ZipWriter::new(File::create(path)?);
+        for (name, data) in entries {
+            writer.start_file(*name, SimpleFileOptions::default())?;
+            writer.write_all(data)?;
+        }
+        writer.finish()?;
+        Ok(())
+    }
+
+    #[test]
+    fn covers_are_found_through_the_package() -> Result<(), FormatError> {
+        let folder = tempfile::tempdir()?;
+        let path = folder.path().join("story.txtz");
+        write_archive(&path, &[("metadata.opf", PACKAGE.as_bytes())])?;
+        assert_eq!(read_cover(&path)?, None);
+
+        let raster = r#"<package version="2.0"><metadata><meta name="cover" content="c"/></metadata><manifest><item id="c" href="images/c.png" media-type="image/png"/></manifest></package>"#;
+        write_archive(
+            &path,
+            &[
+                ("metadata.opf", raster.as_bytes()),
+                ("images/c.png", b"png"),
+            ],
+        )?;
+        assert_eq!(
+            read_cover(&path)?.map(Cover::into_data),
+            Some(b"png".to_vec())
+        );
+
+        // Calibre's own TXTZ output names its cover in a legacy element.
+        let legacy = r#"<metadata><dc-metadata xmlns:dc="http://purl.org/dc/elements/1.1/"/><x-metadata><meta name="cover" content="cover"/></x-metadata><cover-relpath-from-base>cover.jpeg</cover-relpath-from-base></metadata>"#;
+        write_archive(
+            &path,
+            &[("metadata.opf", legacy.as_bytes()), ("cover.jpeg", b"jpeg")],
+        )?;
+        assert_eq!(
+            read_cover(&path)?.map(Cover::into_data),
+            Some(b"jpeg".to_vec())
+        );
+
+        // A cover meta naming a picture file directly, outside the manifest.
+        let named =
+            r#"<package><metadata><meta name="cover" content="art.PNG"/></metadata></package>"#;
+        write_archive(
+            &path,
+            &[("metadata.opf", named.as_bytes()), ("art.PNG", b"art")],
+        )?;
+        assert_eq!(
+            read_cover(&path)?.map(Cover::into_data),
+            Some(b"art".to_vec())
+        );
         Ok(())
     }
 

@@ -142,3 +142,25 @@ fn other_files_are_told_apart() -> Result<(), FormatError> {
     ));
     Ok(())
 }
+
+#[test]
+fn cbz_covers_are_the_first_page_and_cbr_covers_are_refused() -> Result<(), FormatError> {
+    let folder = tempfile::tempdir()?;
+    let path = folder.path().join("issue.cbz");
+    std::fs::write(&path, cbz(b""))?;
+    assert_eq!(
+        read_cover(&path)?.map(Cover::into_data),
+        Some(b"page one".to_vec())
+    );
+
+    let rar = folder.path().join("issue.cbr");
+    std::fs::write(
+        &rar,
+        rar_builder::build_rar5(&rar_builder::RarSpec::default()),
+    )?;
+    assert!(matches!(
+        read_cover(&rar),
+        Err(FormatError::Unsupported { .. })
+    ));
+    Ok(())
+}

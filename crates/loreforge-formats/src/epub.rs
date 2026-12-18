@@ -12,12 +12,15 @@ use zip::ZipArchive;
 
 use crate::ReadContext;
 use crate::archive::copy_changing;
+use crate::cover::Cover;
 use crate::opf;
 use crate::replace::replace_file;
 use crate::{BookMetadata, FormatError};
 
 /// Where every EPUB names its package document.
 const CONTAINER: &str = "META-INF/container.xml";
+
+mod cover;
 
 /// Read the metadata of the EPUB at `path`, reading dates in the system time zone.
 ///
@@ -76,6 +79,42 @@ pub fn write_metadata(path: &Path, metadata: &BookMetadata) -> Result<(), Format
     replace_file(path, move |target| {
         copy_changing(&mut archive, &[(&package, new_package.as_bytes())], target)
     })
+}
+
+/// Read the cover image of the EPUB at `path`, as Calibre's `ebook-meta --get-cover` finds it.
+///
+/// The package's raster cover (named by `<meta name="cover">`, or in EPUB 3 by the
+/// `cover-image` property) is returned as stored. Without one, the first page of the book
+/// stands in when it is a JPEG image or a page holding nothing but one image. Calibre renders
+/// any other first page to make a cover; LoreForge reports no cover then.
+///
+/// # Arguments
+///
+/// * `path` - The EPUB file.
+///
+/// # Returns
+///
+/// The cover, or `None` if the book has none (or it is encrypted).
+///
+/// # Errors
+///
+/// As [`read_metadata`].
+///
+/// # Examples
+///
+/// ```no_run
+/// use std::path::Path;
+///
+/// if let Some(cover) = loreforge_formats::epub::read_cover(Path::new("dune.epub"))? {
+///     std::fs::write("cover.jpg", cover.data())?;
+/// }
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+pub fn read_cover(path: &Path) -> Result<Option<Cover>, FormatError> {
+    let mut archive = ZipArchive::new(BufReader::new(File::open(path)?))?;
+    let package_path = package_path(&mut archive)?;
+    let package = entry_text(&mut archive, &package_path)?;
+    cover::cover(&mut archive, &package_path, &package)
 }
 
 /// The archive path of the package document, from `META-INF/container.xml`.

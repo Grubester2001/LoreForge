@@ -13,6 +13,7 @@
 //! and the whole book body, as it was. The document is saved as UTF-8. FB2 has no place for a
 //! title sort, author sort, rating or identifiers other than the ISBN.
 
+mod cover;
 mod read;
 mod tree;
 mod write;
@@ -29,6 +30,7 @@ use encoding_rs::WINDOWS_1251;
 use zip::ZipArchive;
 
 use crate::archive::copy_changing;
+use crate::cover::Cover;
 use crate::replace::replace_file;
 use crate::xml::decode_xml;
 use crate::{BookMetadata, FormatError, ReadContext};
@@ -79,6 +81,45 @@ pub fn read_metadata_with(path: &Path, context: &ReadContext) -> Result<BookMeta
         return read_book(archive.by_name(&name)?, context);
     }
     read_book(file, context)
+}
+
+/// Read the cover image of the FB2 file (plain or zipped) at `path`, as Calibre's
+/// `ebook-meta --get-cover` finds it: the `<binary>` that the first `<coverpage>` image links
+/// to, decoded from base64. Its media type must be one Calibre knows (`image/jpeg`,
+/// `image/png`, ...; missing means JPEG), or an unknown `image/` type with an id ending in an
+/// image extension.
+///
+/// # Arguments
+///
+/// * `path` - The `.fb2` or `.fb2.zip` file.
+///
+/// # Returns
+///
+/// The decoded image, or `None` if the book has no usable cover.
+///
+/// # Errors
+///
+/// As [`read_metadata`].
+///
+/// # Examples
+///
+/// ```no_run
+/// use std::path::Path;
+///
+/// let cover = loreforge_formats::fb2::read_cover(Path::new("book.fb2"))?;
+/// println!("has a cover: {}", cover.is_some());
+/// # Ok::<(), loreforge_formats::FormatError>(())
+/// ```
+pub fn read_cover(path: &Path) -> Result<Option<Cover>, FormatError> {
+    let mut file = BufReader::new(File::open(path)?);
+    let mut bytes = Vec::new();
+    if let Some(mut archive) = zipped(&mut file)? {
+        let name = entry_name(&archive)?;
+        archive.by_name(&name)?.read_to_end(&mut bytes)?;
+    } else {
+        file.read_to_end(&mut bytes)?;
+    }
+    cover::cover(&decode(&bytes))
 }
 
 /// Read the metadata of the book `reader` holds. The description comes first in a book, so

@@ -90,3 +90,22 @@ pub fn files_below(folder: &Path, extension: &str) -> Vec<PathBuf> {
     found.sort();
     found
 }
+
+/// The cover Calibre's `ebook-meta --get-cover` saves for the book at `path`, if it finds one.
+pub fn calibre_cover(path: &Path) -> Option<Vec<u8>> {
+    let cover_path = path.with_extension("calibre-cover");
+    // A cover left by an earlier run must not be mistaken for this one.
+    let _ = std::fs::remove_file(&cover_path);
+    let output = Command::new(calibre_tool("ebook-meta"))
+        .arg(path)
+        .arg("--get-cover")
+        .arg(&cover_path)
+        .output()
+        .expect("ebook-meta runs");
+    assert!(
+        output.status.success(),
+        "ebook-meta failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    std::fs::read(&cover_path).ok()
+}

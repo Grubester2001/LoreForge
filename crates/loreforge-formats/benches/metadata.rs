@@ -9,7 +9,8 @@
 //! For FB2: reading and rewriting the description of a 20 MB book with 2,000 sections. For
 //! DOCX: reading and rewriting the properties of a 20 MB document with 200 images. For TXT and
 //! HTML: reading the header of a 20 MB book (Calibre reads only its start). For TXTZ: reading
-//! and rewriting the package document of an archive holding 20 MB of text.
+//! and rewriting the package document of an archive holding 20 MB of text. Cover benchmarks
+//! read a 600 by 800 JPEG cover from the 20 MB EPUB, MOBI, FB2 (base64), CBZ and DOCX files.
 //!
 //! Run with `cargo bench -p loreforge-formats --bench metadata`.
 
@@ -33,6 +34,47 @@ mod mobi_builder;
 /// Chapters in the benchmark EPUB and the size of each.
 const CHAPTER_COUNT: usize = 300;
 const CHAPTER_BYTES: usize = 70_000;
+
+/// A 600 by 800 JPEG with a gradient, about the size of a real cover.
+fn cover_jpeg() -> Vec<u8> {
+    let image = image::RgbImage::from_fn(600, 800, |x, y| {
+        // The lowest byte of each value: a repeating gradient.
+        image::Rgb([
+            x.to_le_bytes()[0],
+            y.to_le_bytes()[0],
+            (x + y).to_le_bytes()[0],
+        ])
+    });
+    let mut out = Vec::new();
+    image
+        .write_with_encoder(image::codecs::jpeg::JpegEncoder::new_with_quality(
+            &mut out, 90,
+        ))
+        .expect("encodes");
+    out
+}
+
+/// Base64 of `data`, for the FB2 cover.
+fn base64(data: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(data.len() / 3 * 4 + 4);
+    for chunk in data.chunks(3) {
+        let group = u32::from_be_bytes([
+            0,
+            chunk[0],
+            *chunk.get(1).unwrap_or(&0),
+            *chunk.get(2).unwrap_or(&0),
+        ]);
+        for position in 0..4 {
+            out.push(if position <= chunk.len() {
+                char::from(ALPHABET[(group >> (18 - 6 * position) & 63) as usize])
+            } else {
+                '='
+            });
+        }
+    }
+    out
+}
 
 /// A package document with every metadata field and a manifest of `CHAPTER_COUNT` chapters.
 fn package() -> String {
@@ -69,7 +111,7 @@ fn package() -> String {
     <meta property="calibre:rating">8</meta>
     <meta property="dcterms:modified">2026-01-01T00:00:00Z</meta>
   </metadata>
-  <manifest>{manifest}</manifest>
+  <manifest><item id="cover" href="cover.jpg" media-type="image/jpeg" properties="cover-image"/>{manifest}</manifest>
   <spine>{spine}</spine>
 </package>"##
     )
@@ -93,6 +135,8 @@ fn build_epub(path: &Path, opf: &str) {
         .start_file("content.opf", SimpleFileOptions::default())
         .expect("entry");
     writer.write_all(opf.as_bytes()).expect("write");
+    writer.start_file("cover.jpg", stored).expect("entry");
+    writer.write_all(&cover_jpeg()).expect("write");
     // Stored, so the archive really is about CHAPTER_COUNT * CHAPTER_BYTES on disk.
     let chapter = vec![b'x'; CHAPTER_BYTES];
     for number in 0..CHAPTER_COUNT {
@@ -125,6 +169,9 @@ fn opf_benchmarks(criterion: &mut Criterion) {
     });
     criterion.bench_function("epub_write_metadata_20mb", |bench| {
         bench.iter(|| epub::write_metadata(black_box(&path), &metadata));
+    });
+    criterion.bench_function("epub_read_cover_20mb", |bench| {
+        bench.iter(|| epub::read_cover(black_box(&path)));
     });
 }
 
@@ -227,6 +274,7 @@ fn mobi_benchmarks(criterion: &mut Criterion) {
         text_records: 5_000,
         text_size: 4_096,
         kf8: true,
+        images: vec![cover_jpeg()],
         ..mobi_builder::MobiSpec::default()
     };
     std::fs::write(&path, mobi_builder::build_mobi(&spec)).expect("write MOBI");
@@ -237,6 +285,9 @@ fn mobi_benchmarks(criterion: &mut Criterion) {
     });
     criterion.bench_function("mobi_write_metadata_20mb", |bench| {
         bench.iter(|| mobi::write_metadata(black_box(&path), &metadata));
+    });
+    criterion.bench_function("mobi_read_cover_20mb", |bench| {
+        bench.iter(|| mobi::read_cover(black_box(&path)));
     });
 }
 
@@ -269,6 +320,9 @@ fn comic_benchmarks(criterion: &mut Criterion) {
     criterion.bench_function("comic_write_metadata_20mb", |bench| {
         bench.iter(|| comic::write_metadata(black_box(&path), &metadata));
     });
+    criterion.bench_function("comic_read_cover_20mb", |bench| {
+        bench.iter(|| comic::read_cover(black_box(&path)));
+    });
 }
 
 fn fb2_benchmarks(criterion: &mut Criterion) {
@@ -276,7 +330,7 @@ fn fb2_benchmarks(criterion: &mut Criterion) {
     let path = folder.path().join("book.fb2");
     let mut book = String::with_capacity(21_000_000);
     book.push_str(
-        r#"<?xml version="1.0" encoding="utf-8"?>
+        r##"<?xml version="1.0" encoding="utf-8"?>
 <FictionBook xmlns="http://www.gribuser.ru/xml/fictionbook/2.0" xmlns:l="http://www.w3.org/1999/xlink">
  <description>
   <title-info>
@@ -286,12 +340,13 @@ fn fb2_benchmarks(criterion: &mut Criterion) {
    <annotation><p>Spice.</p><p>Sand.</p></annotation>
    <lang>en</lang>
    <sequence name="Dune" number="1"/>
+   <coverpage><image l:href="#cover.jpg"/></coverpage>
   </title-info>
   <document-info><author><nickname>maker</nickname></author><id>x</id></document-info>
   <publish-info><publisher>Ace</publisher><year>1965</year></publish-info>
  </description>
  <body>
-"#,
+"##,
     );
     let paragraph = "<p>The spice must flow, and the sand remembers every footstep.</p>\n";
     for number in 0..2_000 {
@@ -301,7 +356,9 @@ fn fb2_benchmarks(criterion: &mut Criterion) {
         }
         book.push_str("  </section>\n");
     }
-    book.push_str(" </body>\n</FictionBook>\n");
+    book.push_str(" </body>\n<binary id=\"cover.jpg\" content-type=\"image/jpeg\">");
+    book.push_str(&base64(&cover_jpeg()));
+    book.push_str("</binary>\n</FictionBook>\n");
     std::fs::write(&path, book).expect("write FB2");
     let metadata = fb2::read_metadata(&path).expect("readable FB2");
 
@@ -310,6 +367,9 @@ fn fb2_benchmarks(criterion: &mut Criterion) {
     });
     criterion.bench_function("fb2_write_metadata_20mb", |bench| {
         bench.iter(|| fb2::write_metadata(black_box(&path), &metadata));
+    });
+    criterion.bench_function("fb2_read_cover_20mb", |bench| {
+        bench.iter(|| fb2::read_cover(black_box(&path)));
     });
 }
 
@@ -356,7 +416,22 @@ fn docx_benchmarks(criterion: &mut Criterion) {
         ),
         (
             "word/document.xml".to_owned(),
-            "<w:p><w:r><w:t>The spice must flow.</w:t></w:r></w:p>".repeat(20_000),
+            format!(
+                "<w:document xmlns:w=\"{openxml}wordprocessingml/2006/main\" \
+                 xmlns:a=\"{openxml}drawingml/2006/main\" \
+                 xmlns:r=\"{openxml}officeDocument/2006/relationships\"><w:body>{}\
+                 <w:p><w:r><w:drawing><a:blip r:embed=\"cover\"/></w:drawing></w:r></w:p>\
+                 </w:body></w:document>",
+                "<w:p><w:r><w:t>The spice must flow.</w:t></w:r></w:p>".repeat(20_000)
+            ),
+        ),
+        (
+            "word/_rels/document.xml.rels".to_owned(),
+            format!(
+                "<Relationships xmlns=\"{openxml}package/2006/relationships\"><Relationship \
+                 Id=\"cover\" Type=\"{openxml}officeDocument/2006/relationships/image\" \
+                 Target=\"media/cover.jpg\"/></Relationships>"
+            ),
         ),
     ];
     for (name, content) in parts {
@@ -373,6 +448,10 @@ fn docx_benchmarks(criterion: &mut Criterion) {
             .expect("image");
         writer.write_all(&image).expect("image data");
     }
+    writer
+        .start_file("word/media/cover.jpg", SimpleFileOptions::default())
+        .expect("cover");
+    writer.write_all(&cover_jpeg()).expect("cover data");
     writer.finish().expect("finish DOCX");
     let metadata = docx::read_metadata(&path).expect("readable DOCX");
 
@@ -381,6 +460,9 @@ fn docx_benchmarks(criterion: &mut Criterion) {
     });
     criterion.bench_function("docx_write_metadata_20mb", |bench| {
         bench.iter(|| docx::write_metadata(black_box(&path), &metadata));
+    });
+    criterion.bench_function("docx_read_cover_20mb", |bench| {
+        bench.iter(|| docx::read_cover(black_box(&path)));
     });
 }
 

@@ -15,6 +15,7 @@
 //! subjects are removed; only the first language is kept, as the format allows one. DOCX has
 //! no place for a title sort, series, publication date, rating or identifiers.
 
+mod cover;
 mod package;
 mod read;
 mod write;
@@ -29,6 +30,7 @@ use std::path::Path;
 use zip::ZipArchive;
 
 use crate::archive::copy_changing;
+use crate::cover::Cover;
 use crate::replace::replace_file;
 use crate::{BookMetadata, FormatError};
 
@@ -68,6 +70,37 @@ pub fn read_metadata(path: &Path) -> Result<BookMetadata, FormatError> {
     let mut archive = ZipArchive::new(BufReader::new(File::open(path)?))?;
     let parts = package::Parts::of(&mut archive)?;
     read::read(&mut archive, &parts)
+}
+
+/// Read the cover image of the Word document at `path`, as Calibre's `ebook-meta --get-cover`
+/// finds it: the first image of a drawing, in document order, whose height is 0.8 to 1.8 times
+/// its width and that has at least 160,000 pixels. Only JPEG, PNG, GIF, JPEG 2000, WebP, AVIF and
+/// JPEG XL images can qualify, as Calibre measures only those.
+///
+/// # Arguments
+///
+/// * `path` - The `.docx` file.
+///
+/// # Returns
+///
+/// The cover as stored, or `None` if no image qualifies.
+///
+/// # Errors
+///
+/// [`FormatError::Io`] or [`FormatError::Zip`] if the file cannot be read as a ZIP archive, and
+/// [`FormatError::Xml`] if the main document or its relationships are malformed.
+///
+/// # Examples
+///
+/// ```no_run
+/// use std::path::Path;
+///
+/// let cover = loreforge_formats::docx::read_cover(Path::new("report.docx"))?;
+/// println!("has a cover: {}", cover.is_some());
+/// # Ok::<(), loreforge_formats::FormatError>(())
+/// ```
+pub fn read_cover(path: &Path) -> Result<Option<Cover>, FormatError> {
+    cover::cover(&mut ZipArchive::new(BufReader::new(File::open(path)?))?)
 }
 
 /// Write `metadata` into the DOCX file at `path`.

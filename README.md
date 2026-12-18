@@ -10,7 +10,9 @@ backups in step the way Calibre does), add books with duplicate detection, and s
 Calibre's search language, including saved searches, virtual libraries and user categories,
 and add books dropped into a watched folder. Phase 2 (metadata) has started: `loreforge-formats`
 reads and writes the metadata embedded in EPUB, PDF, MOBI, AZW3, CBZ, FB2, DOCX, TXTZ and HTMLZ
-files, and reads CBR comics and the metadata Calibre finds in plain TXT and HTML books. The
+files, and reads CBR comics and the metadata Calibre finds in plain TXT and HTML books. It also
+extracts the cover image of EPUB, MOBI, AZW3, CBZ, FB2, DOCX, TXTZ and HTMLZ books, choosing the
+same picture Calibre does. The
 desktop app does not show a library yet. The roadmap and checklist live in the shared LoreForge Roadmap & Checklist document.
 
 ## Platforms
@@ -90,14 +92,15 @@ The EPUB, PDF, MOBI, comic, FB2, DOCX, TXT and HTML metadata tests compare LoreF
 Calibre's `ebook-meta`, found next to `calibredb`. Set `LOREFORGE_REAL_BOOKS` to a folder of your
 own books to check every EPUB and PDF in it as well, and MOBI, AZW3, joint MOBI/KF8, FB2, DOCX,
 TXT, TXTZ and HTMLZ files that Calibre's `ebook-convert` makes from each EPUB; the tests work on
-temporary copies:
+temporary copies. The cover tests check that each format's cover matches the one `ebook-meta
+--get-cover` saves:
 
 ```sh
 LOREFORGE_CALIBREDB="C:/Program Files/Calibre2/calibredb.exe" \
 LOREFORGE_REAL_BOOKS="C:/Users/me/Books" \
     cargo test -p loreforge-formats --test calibre_epub --test calibre_pdf \
         --test calibre_mobi --test calibre_comic --test calibre_fb2 \
-        --test calibre_docx --test calibre_txt_html -- --ignored
+        --test calibre_docx --test calibre_txt_html --test calibre_covers -- --ignored
 ```
 
 ### Layout

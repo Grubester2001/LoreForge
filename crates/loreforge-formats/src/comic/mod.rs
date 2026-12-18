@@ -14,16 +14,18 @@
 //! 7-Zip archives cannot be written. Comic files have no place for a title sort, author sort
 //! or identifiers.
 
+mod cover;
 mod info;
 mod rar;
 mod zip;
 
 use std::fs::File;
-use std::io::Read;
+use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
 
 use jiff::Timestamp;
 
+use crate::cover::Cover;
 use crate::{BookMetadata, FormatError};
 
 /// The archive formats comics come in.
@@ -87,6 +89,48 @@ pub fn read_metadata(path: &Path) -> Result<BookMetadata, FormatError> {
         Archive::SevenZip => None,
     };
     Ok(comment.map_or_else(BookMetadata::default, |comment| info::read(&comment)))
+}
+
+/// Read the cover image of the comic archive at `path`, as Calibre's `ebook-meta --get-cover`
+/// finds it: the first image (PNG, JPEG, GIF, WebP, AVIF or JPEG XL, by extension) in natural
+/// name order, so `page2` comes before `page10`, with case ignored.
+///
+/// # Arguments
+///
+/// * `path` - The comic file.
+///
+/// # Returns
+///
+/// The cover as stored, or `None` for an archive without images.
+///
+/// # Errors
+///
+/// [`FormatError::Io`] if the file cannot be read, [`FormatError::Invalid`] if it is not a
+/// readable archive, [`FormatError::Zip`] if a CBZ cannot be read, and
+/// [`FormatError::Unsupported`] for CBR and CB7 archives, whose pages LoreForge cannot
+/// decompress yet.
+///
+/// # Examples
+///
+/// ```no_run
+/// use std::path::Path;
+///
+/// let cover = loreforge_formats::comic::read_cover(Path::new("issue.cbz"))?;
+/// println!("has a cover: {}", cover.is_some());
+/// # Ok::<(), loreforge_formats::FormatError>(())
+/// ```
+pub fn read_cover(path: &Path) -> Result<Option<Cover>, FormatError> {
+    let mut file = File::open(path)?;
+    match archive_kind(&mut file)? {
+        Archive::Zip => {
+            file.seek(SeekFrom::Start(0))?;
+            cover::cover(&mut ::zip::ZipArchive::new(BufReader::new(file))?)
+        }
+        Archive::Rar | Archive::SevenZip => Err(FormatError::Unsupported {
+            format: "comic archive",
+            reason: "pages of RAR and 7-Zip comics cannot be read yet",
+        }),
+    }
 }
 
 /// Write `metadata` into the CBZ archive at `path`.

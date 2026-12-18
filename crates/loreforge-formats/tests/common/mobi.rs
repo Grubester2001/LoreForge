@@ -23,6 +23,8 @@ pub struct MobiSpec {
     /// Whether to add a KF8 part (boundary record, KF8 header, one text record) and point to
     /// it from record 0 with EXTH record 121.
     pub kf8: bool,
+    /// Image records after the text records; record 0 names the first.
+    pub images: Vec<Vec<u8>>,
 }
 
 impl Default for MobiSpec {
@@ -36,6 +38,7 @@ impl Default for MobiSpec {
             text_records: 1,
             text_size: 64,
             kf8: false,
+            images: Vec::new(),
         }
     }
 }
@@ -60,8 +63,12 @@ fn header_record(spec: &MobiSpec, version: u32, exth: Option<&[(u32, Vec<u8>)]>)
     put(&mut record, 36, version);
     put(&mut record, 0x5c, spec.locale);
     put(&mut record, 0x68, version);
-    // No images.
-    put(&mut record, 0x6c, u32::MAX);
+    let first_image = if spec.images.is_empty() {
+        u32::MAX
+    } else {
+        1 + spec.text_records as u32
+    };
+    put(&mut record, 0x6c, first_image);
     put(&mut record, 0x80, if exth.is_some() { 0x50 } else { 0x10 });
     if let Some(records) = exth {
         let body: Vec<u8> = records
@@ -93,13 +100,14 @@ pub fn build_mobi(spec: &MobiSpec) -> Vec<u8> {
     let text = |number: usize| vec![b'a' + (number % 26) as u8; spec.text_size];
     let mut records = Vec::new();
     let mut exth = spec.exth.clone();
-    let kf8_index = 1 + spec.text_records + 1;
+    let kf8_index = 1 + spec.text_records + spec.images.len() + 1;
     if spec.kf8 {
         exth.get_or_insert_with(Vec::new)
             .push((121, (kf8_index as u32).to_be_bytes().to_vec()));
     }
     records.push(header_record(spec, 6, exth.as_deref()));
     records.extend((0..spec.text_records).map(text));
+    records.extend(spec.images.iter().cloned());
     if spec.kf8 {
         records.push(b"BOUNDARY".to_vec());
         records.push(header_record(spec, 8, spec.exth.as_deref()));

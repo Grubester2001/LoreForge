@@ -271,3 +271,74 @@ fn locked_and_unsuitable_files_are_refused() -> Result<(), FormatError> {
     ));
     Ok(())
 }
+
+/// The cover of a book built from `spec`.
+fn cover_of(spec: &MobiSpec) -> Result<Option<Vec<u8>>, FormatError> {
+    let folder = tempfile::tempdir()?;
+    let path = folder.path().join("book.mobi");
+    std::fs::write(&path, build_mobi(spec))?;
+    Ok(read_cover(&path)?.map(crate::cover::Cover::into_data))
+}
+
+/// A small JPEG, which Calibre keeps as it is.
+fn jpeg(shade: u8) -> Vec<u8> {
+    let image = image::RgbImage::from_pixel(8, 8, image::Rgb([shade, 0, 0]));
+    let mut out = Vec::new();
+    image
+        .write_with_encoder(image::codecs::jpeg::JpegEncoder::new(&mut out))
+        .expect("encodes");
+    out
+}
+
+#[test]
+fn covers_follow_the_exth_offset_else_the_first_image() -> Result<(), FormatError> {
+    let images = vec![jpeg(10), jpeg(200)];
+    let with_offset = MobiSpec {
+        exth: Some(vec![(201, 1_u32.to_be_bytes().to_vec())]),
+        images: images.clone(),
+        ..MobiSpec::default()
+    };
+    assert_eq!(cover_of(&with_offset)?, Some(images[1].clone()));
+    let no_offset = MobiSpec {
+        exth: Some(vec![(201, u32::MAX.to_be_bytes().to_vec())]),
+        images: images.clone(),
+        ..MobiSpec::default()
+    };
+    assert_eq!(cover_of(&no_offset)?, Some(images[0].clone()));
+    Ok(())
+}
+
+#[test]
+fn other_records_and_missing_images_give_no_cover() -> Result<(), FormatError> {
+    let not_an_image = MobiSpec {
+        images: vec![b"plain data".to_vec()],
+        ..MobiSpec::default()
+    };
+    assert_eq!(cover_of(&not_an_image)?, None);
+    assert_eq!(cover_of(&MobiSpec::default())?, None);
+    let past_the_end = MobiSpec {
+        exth: Some(vec![(201, 5_u32.to_be_bytes().to_vec())]),
+        images: vec![jpeg(1)],
+        ..MobiSpec::default()
+    };
+    assert_eq!(cover_of(&past_the_end)?, None);
+    Ok(())
+}
+
+#[test]
+fn png_covers_become_jpeg() -> Result<(), FormatError> {
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgb8(image::RgbImage::new(4, 6))
+        .write_to(&mut png, image::ImageFormat::Png)
+        .expect("encodes");
+    let spec = MobiSpec {
+        images: vec![png.into_inner()],
+        ..MobiSpec::default()
+    };
+    let cover = cover_of(&spec)?.expect("a cover");
+    assert_eq!(
+        crate::cover::ImageFormat::sniff(&cover),
+        Some(crate::cover::ImageFormat::Jpeg)
+    );
+    Ok(())
+}
