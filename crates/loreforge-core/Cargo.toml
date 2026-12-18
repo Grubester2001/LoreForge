@@ -8,6 +8,10 @@ authors.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[lib]
+# Only the criterion benches in `benches/` run under `cargo bench`.
+bench = false
+
 [lints]
 workspace = true
 

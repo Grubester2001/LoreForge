@@ -11,6 +11,7 @@ repository.workspace = true
 [[bin]]
 name = "loreforge"
 path = "src/main.rs"
+bench = false
 
 [lints]
 workspace = true
