@@ -83,8 +83,22 @@ All notable changes to LoreForge are recorded here. The format follows
 - GitHub Actions CI: format, clippy, docs, and tests plus release builds on Windows x86-64,
   Linux x86-64 and Linux ARM64; benchmark baselines on `main`.
 - Dual MIT / Apache-2.0 licensing, README and `.env.example`.
+- New `loreforge-formats` crate for metadata embedded in book files. EPUB 2 and EPUB 3 are the
+  first formats: `epub::read_metadata` reads title, title sort, authors, author sort, tags,
+  series and index, publisher, publication date, languages, identifiers, description and rating
+  the way Calibre's `ebook-meta` does (dates, author roles, subtitles, refinements, collections,
+  ISBN checks; verified against Calibre 9.20 with 31 crafted packages and real EPUBs).
+  `epub::write_metadata` replaces those fields in place and keeps everything else in the
+  package and the archive unchanged; the file is replaced in one step, so a failed write leaves
+  the original intact. `opf::read_metadata` and `opf::write_metadata` work on a package
+  document directly.
+- Criterion benchmarks for EPUB metadata: reading a package takes about 10 microseconds and
+  rewriting the metadata of a 20 MB EPUB about 36 ms.
 
 ### Fixed
+
+- Local dates and times used the UTC offset instead of the system time zone, because `jiff`
+  was built without system time-zone support.
 
 - Loading books reads from one database snapshot, so a write by Calibre in the middle of a load
   can no longer produce a half-updated book; this also makes loading one book about 7 times

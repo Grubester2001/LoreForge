@@ -1,0 +1,30 @@
+//! Errors reading or writing book files.
+
+use thiserror::Error;
+
+/// Why a book file could not be read or written.
+#[derive(Debug, Error)]
+pub enum FormatError {
+    /// Reading or writing the file failed.
+    #[error("file operation failed")]
+    Io(#[from] std::io::Error),
+    /// The file is not a valid ZIP archive, or an entry could not be read or written.
+    #[error("invalid or unreadable ZIP archive")]
+    Zip(#[from] zip::result::ZipError),
+    /// An XML document inside the file is not well formed.
+    #[error("malformed XML in {document}: {reason}")]
+    Xml {
+        /// Which document, e.g. "the OPF package".
+        document: &'static str,
+        /// The parser's description of the problem.
+        reason: String,
+    },
+    /// The file lacks a part the format requires, e.g. an EPUB without a package document.
+    #[error("not a valid {format}: {reason}")]
+    Invalid {
+        /// The format expected, e.g. "EPUB".
+        format: &'static str,
+        /// What is missing or wrong.
+        reason: &'static str,
+    },
+}

@@ -1,0 +1,33 @@
+[package]
+name = "loreforge-formats"
+description = "E-book and audiobook file formats for LoreForge: reading and writing embedded metadata"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+bench = false
+
+[lints]
+workspace = true
+
+[dependencies]
+isolang = "2"
+jiff = "1"
+loreforge-core = { version = "0.1.0", path = "../loreforge-core" }
+quick-xml = "0.42"
+thiserror = "2"
+tracing = "0.1"
+# Only the codecs EPUB and CBZ files use: stored, and deflate through the pure-Rust zlib-rs.
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+
+[dev-dependencies]
+criterion = "0.8"
+tempfile = "3"
+
+[[bench]]
+name = "metadata"
+harness = false
