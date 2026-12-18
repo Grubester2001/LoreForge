@@ -124,12 +124,25 @@ All notable changes to LoreForge are recorded here. The format follows
   CBZ's comment in place, keeping other keys and non-author credits; only the end of the file
   changes, so a 20 MB archive is updated in about 9 ms. CBR files are read-only, and RAR
   comments that are compressed are reported as unsupported.
+- FB2 metadata: `fb2::read_metadata` reads the description of FictionBook files, plain or
+  zipped (`.fb2.zip`), the way Calibre's `ebook-meta` does, including its fallbacks to the
+  source-title and document sections, its reading of sequence numbers and publication years,
+  and its repair of descriptions written `xmlns=""` (verified against Calibre 9.20 with crafted
+  documents, Windows-1251 and UTF-16 files, and FB2 files converted from real EPUBs). The text
+  encoding comes from a byte-order mark or the XML declaration, else UTF-8 or Windows-1251.
+  `fb2::write_metadata` replaces the managed fields inside the description, in schema order and
+  with the document's indentation, and leaves everything else in it and the book body as they
+  were; the file is saved as UTF-8. Only the start of a book is read to find its metadata, so
+  reading a 20 MB book takes about 35 microseconds; rewriting it takes about 20 ms.
 - `FormatError::Unsupported` for format features LoreForge cannot handle.
 - Criterion benchmarks for PDF metadata: reading a 20 MB PDF with 2,000 pages takes about
   0.2 ms and writing an update about 30 ms (most of it flushing the file to disk).
 
 ### Fixed
 
+- The Calibre comparison tests now tell a real English language from Calibre's placeholder by
+  the summary `ebook-meta` prints, and accept file names with underscores as Calibre's stand-in
+  title.
 - Languages written as English names (`English`, `french`) are understood, as Calibre does.
 - EPUB 3 authors now match Calibre: creators with the `aut` role win over creators with no role
   (roles compared without regard to case), editors count only when marked by a refinement,

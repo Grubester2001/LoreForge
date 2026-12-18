@@ -2,16 +2,16 @@
 //! through `META-INF/container.xml`.
 
 use std::fs::File;
-use std::io::{BufReader, Read, Seek, Write};
+use std::io::{BufReader, Read, Seek};
 use std::path::Path;
 
 use jiff::Timestamp;
 use quick_xml::events::Event;
 use quick_xml::{Reader, XmlVersion};
-use zip::write::SimpleFileOptions;
-use zip::{CompressionMethod, ZipArchive, ZipWriter};
+use zip::ZipArchive;
 
 use crate::ReadContext;
+use crate::archive::copy_replacing;
 use crate::opf;
 use crate::replace::replace_file;
 use crate::{BookMetadata, FormatError};
@@ -74,32 +74,8 @@ pub fn write_metadata(path: &Path, metadata: &BookMetadata) -> Result<(), Format
     )?;
     // `move` hands the archive to the closure, which closes it before the file is replaced.
     replace_file(path, move |target| {
-        copy_with_package(&mut archive, &package, &new_package, target)
+        copy_replacing(&mut archive, &package, new_package.as_bytes(), target)
     })
-}
-
-/// Write a copy of `archive` to `target` with the entry `package` replaced by `content`.
-fn copy_with_package<R: Read + Seek, W: Write + Seek>(
-    archive: &mut ZipArchive<R>,
-    package: &str,
-    content: &str,
-    target: W,
-) -> Result<(), FormatError> {
-    let mut writer = ZipWriter::new(target);
-    for index in 0..archive.len() {
-        let entry = archive.by_index_raw(index)?;
-        let is_package = entry.name()? == package;
-        if is_package {
-            let options =
-                SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
-            writer.start_file(package, options)?;
-            writer.write_all(content.as_bytes())?;
-        } else {
-            writer.raw_copy_file(entry)?;
-        }
-    }
-    writer.finish()?.flush()?;
-    Ok(())
 }
 
 /// The archive path of the package document, from `META-INF/container.xml`.
@@ -159,9 +135,11 @@ fn entry_text<R: Read + Seek>(
 
 #[cfg(test)]
 mod tests {
-    use std::io::Cursor;
+    use std::io::{Cursor, Write};
 
     use loreforge_core::library::model::Rating;
+    use zip::write::SimpleFileOptions;
+    use zip::{CompressionMethod, ZipWriter};
 
     use super::*;
     use crate::Series;

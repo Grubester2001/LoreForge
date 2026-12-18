@@ -1,4 +1,4 @@
-//! Benchmarks for EPUB, PDF, MOBI and comic (CBZ) metadata.
+//! Benchmarks for EPUB, PDF, MOBI, comic (CBZ) and FB2 metadata.
 //!
 //! Measures reading and writing the metadata of a package document typical of a Calibre-made
 //! EPUB 3 (every field set, plus a 300-item manifest), and rewriting the metadata of a 20 MB
@@ -6,6 +6,7 @@
 //! writing (an appended update) the metadata of a 20 MB file with 2,000 pages. For MOBI:
 //! reading and rewriting the metadata of a 20 MB joint MOBI/KF8 book with 5,000 text records.
 //! For CBZ: reading and replacing the `ComicBookInfo` comment of a 20 MB archive of 400 pages.
+//! For FB2: reading and rewriting the description of a 20 MB book with 2,000 sections.
 //!
 //! Run with `cargo bench -p loreforge-formats --bench metadata`.
 
@@ -18,7 +19,7 @@ use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
 use jiff::Timestamp;
 use loreforge_formats::ReadContext;
 use loreforge_formats::opf::{read_metadata, write_metadata};
-use loreforge_formats::{BookMetadata, comic, epub, mobi, pdf};
+use loreforge_formats::{BookMetadata, comic, epub, fb2, mobi, pdf};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
@@ -267,11 +268,54 @@ fn comic_benchmarks(criterion: &mut Criterion) {
     });
 }
 
+fn fb2_benchmarks(criterion: &mut Criterion) {
+    let folder = tempfile::tempdir().expect("temp dir");
+    let path = folder.path().join("book.fb2");
+    let mut book = String::with_capacity(21_000_000);
+    book.push_str(
+        r#"<?xml version="1.0" encoding="utf-8"?>
+<FictionBook xmlns="http://www.gribuser.ru/xml/fictionbook/2.0" xmlns:l="http://www.w3.org/1999/xlink">
+ <description>
+  <title-info>
+   <genre>sf</genre>
+   <author><first-name>Frank</first-name><last-name>Herbert</last-name></author>
+   <book-title>Dune</book-title>
+   <annotation><p>Spice.</p><p>Sand.</p></annotation>
+   <lang>en</lang>
+   <sequence name="Dune" number="1"/>
+  </title-info>
+  <document-info><author><nickname>maker</nickname></author><id>x</id></document-info>
+  <publish-info><publisher>Ace</publisher><year>1965</year></publish-info>
+ </description>
+ <body>
+"#,
+    );
+    let paragraph = "<p>The spice must flow, and the sand remembers every footstep.</p>\n";
+    for number in 0..2_000 {
+        write!(book, "  <section><title><p>Chapter {number}</p></title>").expect("write");
+        for _ in 0..150 {
+            book.push_str(paragraph);
+        }
+        book.push_str("  </section>\n");
+    }
+    book.push_str(" </body>\n</FictionBook>\n");
+    std::fs::write(&path, book).expect("write FB2");
+    let metadata = fb2::read_metadata(&path).expect("readable FB2");
+
+    criterion.bench_function("fb2_read_metadata_20mb", |bench| {
+        bench.iter(|| fb2::read_metadata(black_box(&path)));
+    });
+    criterion.bench_function("fb2_write_metadata_20mb", |bench| {
+        bench.iter(|| fb2::write_metadata(black_box(&path), &metadata));
+    });
+}
+
 criterion_group!(
     benches,
     opf_benchmarks,
     pdf_benchmarks,
     mobi_benchmarks,
-    comic_benchmarks
+    comic_benchmarks,
+    fb2_benchmarks
 );
 criterion_main!(benches);

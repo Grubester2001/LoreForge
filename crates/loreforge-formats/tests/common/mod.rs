@@ -40,24 +40,30 @@ pub fn calibre_reads(path: &Path) -> BookMetadata {
         String::from_utf8_lossy(&output.stderr)
     );
     let opf = std::fs::read_to_string(&opf_path).expect("ebook-meta wrote an OPF");
-    // Calibre writes real languages as three-letter codes; a lone `en` is its placeholder.
+    // Without a language Calibre writes `en` as a placeholder; its summary on standard output
+    // lists languages only when the book has some.
+    let has_languages = String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .any(|line| line.starts_with("Languages"));
     let opf: String = opf
         .lines()
         .filter(|line| {
             let line = line.trim();
             // 0101-01-01 is Calibre's "undefined date".
-            line != "<dc:language>en</dc:language>"
+            (has_languages || line != "<dc:language>en</dc:language>")
                 && !line.starts_with("<dc:date>0101-01-01")
                 && !line.ends_with("opf:file-as=\"Unknown\">Unknown</dc:creator>")
         })
         .map(|line| line.replace(" opf:file-as=\"Unknown\"", "") + "\n")
         .collect();
     let mut metadata = read_metadata(&opf, &ReadContext::now()).expect("Calibre's OPF parses");
-    // Without a title Calibre uses the file name, with underscores as spaces.
-    let stem = path
-        .file_stem()
-        .map(|stem| stem.to_string_lossy().replace('_', " "));
-    if metadata.title == stem {
+    // Without a title Calibre uses the file name, for most formats with underscores as spaces.
+    let stem = path.file_stem().map(|stem| stem.to_string_lossy());
+    let is_file_name = |title: &str| {
+        stem.as_deref()
+            .is_some_and(|stem| title == stem || title == stem.replace('_', " "))
+    };
+    if metadata.title.as_deref().is_some_and(is_file_name) {
         metadata.title = None;
     }
     metadata
