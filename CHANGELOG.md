@@ -22,8 +22,8 @@ All notable changes to LoreForge are recorded here. The format follows
 - Every change rewrites the book's `metadata.opf` backup in Calibre's own format, so Calibre's
   `restore_database` can rebuild the library from it (verified against Calibre 9.20).
   `CalibreLibrary::backup_metadata` catches up on books changed elsewhere. Backups include
-  custom columns, so `restore_database` brings their values back too. Libraries with user
-  categories leave backups to Calibre until LoreForge supports them.
+  custom columns, so `restore_database` brings their values back too, and user categories
+  (each with the items the book has, as Calibre writes them).
 - `CalibreLibrary::book` loads a single book.
 - Custom columns: `CalibreLibrary::custom_columns` lists them, every book carries its values in
   `Book::custom`, and `CalibreLibrary::set_custom` edits them, for every Calibre column type
@@ -46,6 +46,13 @@ All notable changes to LoreForge are recorded here. The format follows
   ignores case and accents like Calibre, covers every standard field and custom column, and
   returns the same books as `calibredb search` on the queries tested (verified against Calibre
   9.20). Searching 100,000 books takes about 1 to 4 ms.
+- Saved searches, virtual libraries and user categories: `CalibreLibrary` reads and changes
+  them (`saved_searches`, `set_saved_search`, `virtual_libraries`, `set_virtual_library`,
+  `user_categories`, `set_user_categories`), stored exactly as Calibre stores them, and
+  `Query::parse_with` with `CalibreLibrary::search_definitions` understands `search:name`,
+  `vl:name` and `@category:value` with Calibre's rules (checked against `calibredb search`).
+  Large user categories are matched with one set lookup per field, so a 1,000-author category
+  searches 100,000 books in about 3.5 ms.
 - LoreForge-only data lives in a separate `loreforge.db` in the per-user data folder
   (`%LOCALAPPDATA%\LoreForge` on Windows, `~/.local/share/LoreForge` on Linux), keyed by the
   library's id, so Calibre's Check Library never sees an unknown file. It starts with a cache of

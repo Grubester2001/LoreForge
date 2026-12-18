@@ -20,6 +20,7 @@ mod custom;
 mod files;
 pub mod layout;
 mod opf;
+mod prefs;
 mod pyjson;
 mod read;
 mod relocate;
@@ -108,6 +109,13 @@ pub enum LibraryError {
     /// A book to add has no files.
     #[error("the book has no files to add")]
     NoFiles,
+    /// A library preference (such as the saved searches) holds JSON of an unexpected shape.
+    /// LoreForge leaves it untouched rather than overwrite it.
+    #[error("the library preference {key} is malformed")]
+    InvalidPreference {
+        /// The preference's key in Calibre's `preferences` table.
+        key: &'static str,
+    },
     /// `loreforge.db` was written by a newer LoreForge.
     #[error("loreforge.db has schema version {version}, newer than this LoreForge understands")]
     SidecarTooNew {

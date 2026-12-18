@@ -16,7 +16,7 @@ use loreforge_core::library::calibre::{
 };
 use loreforge_core::library::ids::BookId;
 use loreforge_core::library::import::NewBook;
-use loreforge_core::library::model::{CustomValue, Rating};
+use loreforge_core::library::model::{CategoryItem, CustomValue, Rating, UserCategory};
 use loreforge_core::library::search::{Query, SearchContext, search};
 use serde_json::Value;
 
@@ -566,8 +566,148 @@ const SEARCH_QUERIES: &[&str] = &[
 fn search_results_match_calibre() {
     let _turn = calibre_turn();
     let folder = tempfile::tempdir().expect("temp dir");
-    let root = folder.path().join("lib");
-    let source = folder.path().join("book.txt");
+    let root = build_search_library(folder.path());
+
+    let library = CalibreLibrary::open(&root, OpenMode::ReadOnly).expect("open library");
+    assert_same_results(&root, &library, SEARCH_QUERIES);
+}
+
+/// Queries using the saved searches, virtual library and user categories of
+/// [`named_searches_and_categories_round_trip_through_calibre`].
+const NAMED_QUERIES: &[&str] = &[
+    "search:classics",
+    "search:\"=Old Ones\"",
+    "search:ärger",
+    "vl:Space",
+    "vl:Space and not search:\"old ones\"",
+    "@Fav:xx",
+    "@fav:anything",
+    "@Fav:x",
+    "@Fav:false",
+    "@Fav.Sub:xx",
+    "@Case:xx",
+    "@Mixed:xx",
+    "@Empty:false",
+    "@Nope:false",
+];
+
+#[test]
+#[ignore = "needs Calibre: set LOREFORGE_CALIBREDB"]
+fn named_searches_and_categories_round_trip_through_calibre() {
+    let _turn = calibre_turn();
+    let folder = tempfile::tempdir().expect("temp dir");
+    let root = build_search_library(folder.path());
+    run_calibredb(
+        &root,
+        &["saved_searches", "add", "Classics", "tags:classic"],
+    );
+    run_calibredb(&root, &["saved_searches", "add", "Ärger", "dune"]);
+
+    let mut library = CalibreLibrary::open(&root, OpenMode::ReadWrite)
+        .expect("open library")
+        .with_data_dir(folder.path().join("data"));
+    let from_calibre = library.saved_searches().expect("read saved searches");
+    library
+        .set_saved_search("Old Ones", Some("pubdate:<1960"))
+        .expect("save search");
+    library
+        .set_virtual_library("Space", Some("search:classics or #genre:space"))
+        .expect("save virtual library");
+    library
+        .set_user_categories(&test_categories())
+        .expect("save user categories");
+
+    assert_eq!(from_calibre["Classics"], "tags:classic");
+    assert_eq!(from_calibre["Ärger"], "dune");
+    // Calibre prints Windows line endings on Windows.
+    let listing = run_calibredb(&root, &["saved_searches", "list"]).replace("\r\n", "\n");
+    assert!(
+        listing.contains("Name: Old Ones\nSearch string: pubdate:<1960"),
+        "{listing}"
+    );
+    assert_same_results(&root, &library, NAMED_QUERIES);
+
+    // Back up every book with LoreForge, then with Calibre: the category entries must agree.
+    for book in library.books().expect("load books") {
+        let tags: Vec<&str> = book.tags.iter().map(String::as_str).collect();
+        library.set_tags(book.id, &tags).expect("rewrite tags");
+    }
+    let ours = category_backups(&root);
+    run_calibredb(&root, &["backup_metadata", "--all"]);
+    assert_eq!(ours, category_backups(&root));
+    assert_eq!(ours.len(), SEARCH_BOOKS.len());
+}
+
+/// User categories mixing every kind of item, including ones Calibre leaves out of backups.
+fn test_categories() -> Vec<UserCategory> {
+    let category = |name: &str, items: &[(&str, &str)]| UserCategory {
+        name: name.to_owned(),
+        items: items
+            .iter()
+            .map(|(value, field)| CategoryItem {
+                value: (*value).to_owned(),
+                field: (*field).to_owned(),
+            })
+            .collect(),
+    };
+    vec![
+        category(
+            "Fav",
+            &[
+                ("Frank Herbert", "authors"),
+                ("fantasy", "tags"),
+                ("Ghost", "tags"),
+                ("Ace", "publisher"),
+                ("Dune", "series"),
+                ("Desert", "#genre"),
+            ],
+        ),
+        category("Fav.Sub", &[("sf", "tags")]),
+        category("Empty", &[]),
+        category("Case", &[("FANTASY", "tags"), ("frank herbert", "authors")]),
+        category(
+            "Mixed",
+            &[
+                ("1", "rating"),
+                ("French", "languages"),
+                ("fra", "languages"),
+                ("TXT", "formats"),
+                ("isbn:9780441013593", "identifiers"),
+            ],
+        ),
+    ]
+}
+
+/// The `calibre:user_categories` line of every book's backup, by book folder.
+fn category_backups(library: &Path) -> Vec<(PathBuf, String)> {
+    let mut found = Vec::new();
+    for author in std::fs::read_dir(library).expect("list library") {
+        let author = author.expect("library entry").path();
+        if !author.is_dir() {
+            continue;
+        }
+        for book in std::fs::read_dir(&author).expect("list author folder") {
+            let book = book.expect("author entry").path();
+            let Ok(backup) = std::fs::read_to_string(book.join(OPF_FILE)) else {
+                continue;
+            };
+            let line = backup
+                .lines()
+                .find(|line| line.contains("calibre:user_categories"))
+                .unwrap_or_default()
+                .trim()
+                .to_owned();
+            found.push((book, line));
+        }
+    }
+    found.sort();
+    found
+}
+
+/// A library made by Calibre from [`SEARCH_BOOKS`] and [`SEARCH_EDITS`].
+fn build_search_library(folder: &Path) -> PathBuf {
+    let root = folder.join("lib");
+    let source = folder.join("book.txt");
     std::fs::write(&source, "text").expect("write sample book");
     let source = source.to_str().expect("UTF-8 temp path");
     for book in SEARCH_BOOKS {
@@ -580,17 +720,22 @@ fn search_results_match_calibre() {
         run_calibredb(&root, edit);
     }
     run_calibredb(&root, &["set_custom", "shelf", "1", "Top Shelf"]);
+    root
+}
 
-    let library = CalibreLibrary::open(&root, OpenMode::ReadOnly).expect("open library");
+/// Assert that LoreForge and `calibredb search` find the same books for every query.
+fn assert_same_results(root: &Path, library: &CalibreLibrary, queries: &[&str]) {
     let loaded = library.books().expect("load books");
+    let definitions = library.search_definitions().expect("read definitions");
     let context = SearchContext::now();
-    for query in SEARCH_QUERIES {
-        let parsed = Query::parse(query).unwrap_or_else(|error| panic!("{query}: {error}"));
+    for query in queries {
+        let parsed = Query::parse_with(query, &definitions)
+            .unwrap_or_else(|error| panic!("{query}: {error}"));
         let ours: Vec<i64> = search(&loaded, &parsed, &context)
             .into_iter()
             .map(BookId::get)
             .collect();
-        assert_eq!(ours, calibre_search(&root, query), "{query}");
+        assert_eq!(ours, calibre_search(root, query), "{query}");
     }
 }
 

@@ -9,7 +9,7 @@ use serde_json::{Map, Value};
 
 use super::custom::{CustomColumn, user_metadata};
 use super::pyjson;
-use crate::library::model::Book;
+use crate::library::model::{Book, CustomValue, UserCategory};
 
 /// Program credited in the backup, the way Calibre credits itself.
 const PRODUCER: &str = concat!(
@@ -41,11 +41,18 @@ pub(super) type LinkMaps = Vec<(&'static str, Vec<(String, String)>)>;
 /// * `links` - Links attached to its authors, publisher, series and tags (see [`LinkMaps`]).
 /// * `columns` - The library's custom columns, ordered by label; every one is written, with
 ///   the book's value or none.
+/// * `categories` - The library's user categories; each is written with the items this book
+///   has.
 ///
 /// # Returns
 ///
 /// The complete XML document.
-pub(super) fn render(book: &Book, links: &LinkMaps, columns: &[CustomColumn]) -> String {
+pub(super) fn render(
+    book: &Book,
+    links: &LinkMaps,
+    columns: &[CustomColumn],
+    categories: &[UserCategory],
+) -> String {
     let mut opf = Opf::with_capacity(2048 + book.comments.as_ref().map_or(0, String::len));
     opf.out.push_str(concat!(
         "<?xml version='1.0' encoding='utf-8'?>\n",
@@ -120,6 +127,12 @@ pub(super) fn render(book: &Book, links: &LinkMaps, columns: &[CustomColumn]) ->
         opf.meta("calibre:timestamp", &opf_date(added));
     }
     opf.meta("calibre:title_sort", &book.title_sort);
+    if !categories.is_empty() {
+        opf.meta(
+            "calibre:user_categories",
+            &user_categories_json(book, categories),
+        );
+    }
     for (label, entry) in user_metadata(columns, &book.custom) {
         opf.meta(
             &format!("calibre:user_metadata:#{label}"),
@@ -217,6 +230,57 @@ fn push_escaped(out: &mut String, text: &str, context: Context) {
         unwritten = offset + character.len_utf8();
     }
     out.push_str(&text[unwritten..]);
+}
+
+/// The `calibre:user_categories` value: every category, each with the `[value, field]` items
+/// this book has, in the category's order. Like Calibre, only author, tag, series, publisher,
+/// language (by code) and custom text items are kept, compared case-sensitively.
+fn user_categories_json(book: &Book, categories: &[UserCategory]) -> String {
+    let categories: Map<String, Value> = categories
+        .iter()
+        .map(|category| {
+            let items = category
+                .items
+                .iter()
+                .filter(|item| book_has(book, &item.field, &item.value))
+                .map(|item| {
+                    Value::Array(vec![
+                        Value::String(item.value.clone()),
+                        Value::String(item.field.clone()),
+                    ])
+                })
+                .collect();
+            (category.name.clone(), Value::Array(items))
+        })
+        .collect();
+    pyjson::to_string(&Value::Object(categories))
+}
+
+/// Whether `book` has exactly `value` in `field` (a Calibre field key such as `tags`).
+fn book_has(book: &Book, field: &str, value: &str) -> bool {
+    match field {
+        "authors" => book.authors.iter().any(|author| author.name == value),
+        "tags" => book.tags.iter().any(|tag| tag == value),
+        "series" => book
+            .series
+            .as_ref()
+            .is_some_and(|series| series.name == value),
+        "publisher" => book.publisher.as_deref() == Some(value),
+        "languages" => book.languages.iter().any(|code| code == value),
+        _ => field
+            .strip_prefix('#')
+            .and_then(|label| book.custom.get(label))
+            .is_some_and(|custom| match custom {
+                CustomValue::Text(text) => text == value,
+                CustomValue::Texts(texts) => texts.iter().any(|text| text == value),
+                CustomValue::Series { name, .. } => name == value,
+                CustomValue::Int(_)
+                | CustomValue::Float(_)
+                | CustomValue::Bool(_)
+                | CustomValue::Date(_)
+                | CustomValue::Rating(_) => false,
+            }),
+    }
 }
 
 /// The `calibre:link_maps` value: `{category: {value: link}}` as Python's `json.dumps` writes
@@ -368,7 +432,10 @@ mod tests {
 </package>
 "#;
 
-        assert_eq!(render(&dune(), &LinkMaps::new(), &[]), expected(calibre));
+        assert_eq!(
+            render(&dune(), &LinkMaps::new(), &[], &[]),
+            expected(calibre)
+        );
     }
 
     #[test]
@@ -393,7 +460,10 @@ mod tests {
 </package>
 "#;
 
-        assert_eq!(render(&plain(), &LinkMaps::new(), &[]), expected(calibre));
+        assert_eq!(
+            render(&plain(), &LinkMaps::new(), &[], &[]),
+            expected(calibre)
+        );
     }
 
     #[test]
@@ -405,7 +475,7 @@ mod tests {
             index: 2.0,
         });
 
-        let opf = render(&book, &LinkMaps::new(), &[]);
+        let opf = render(&book, &LinkMaps::new(), &[], &[]);
 
         assert!(opf.contains(r#"<meta name="calibre:series_index" content="2"/>"#));
     }
@@ -417,7 +487,7 @@ mod tests {
         book.title_sort = book.title.clone();
         book.comments = Some("line\r\ntwo\u{1}x\ttab".to_owned());
 
-        let opf = render(&book, &LinkMaps::new(), &[]);
+        let opf = render(&book, &LinkMaps::new(), &[], &[]);
 
         assert!(opf.contains("<dc:title>Q \"x\" 'y' &lt;z&gt; é</dc:title>"));
         assert!(opf.contains(
@@ -444,7 +514,7 @@ mod tests {
             ),
         ];
 
-        let opf = render(&plain(), &links, &[]);
+        let opf = render(&plain(), &links, &[], &[]);
 
         assert!(opf.contains(
             "<meta name=\"calibre:link_maps\" content=\"{&quot;authors&quot;: \

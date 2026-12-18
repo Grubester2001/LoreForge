@@ -149,6 +149,28 @@ pub struct Book {
     pub custom: BTreeMap<String, CustomValue>,
 }
 
+/// A user category: a named, hand-picked group of values from other fields, such as a few
+/// authors and tags gathered under "Favourites". A `.` in the name nests it under the category
+/// before the dot ("Favourites.Space" sits under "Favourites").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UserCategory {
+    /// Full name, including the names of the categories above it.
+    pub name: String,
+    /// The values in the category, in the user's order.
+    pub items: Vec<CategoryItem>,
+}
+
+/// One value in a [`UserCategory`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CategoryItem {
+    /// The value as the field shows it, e.g. "Frank Herbert", "fantasy" or, for a rating, the
+    /// number of stars.
+    pub value: String,
+    /// The field it comes from, as Calibre names it: `authors`, `tags`, `series`, `publisher`,
+    /// `languages`, `rating`, `formats`, `identifiers` or a custom column such as `#genre`.
+    pub field: String,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

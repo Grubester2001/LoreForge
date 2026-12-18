@@ -4,10 +4,6 @@
 //! `metadata.opf`, which `calibredb restore_database` can rebuild a library from. LoreForge
 //! writes the backup right after each change, and [`CalibreLibrary::backup_metadata`] catches up
 //! on books changed elsewhere.
-//!
-//! LoreForge does not yet understand user categories, which Calibre also stores in each backup.
-//! In a library that has any, backups are left to Calibre: the books stay marked and Calibre
-//! writes complete backups the next time it opens the library.
 
 use rusqlite::{Transaction, TransactionBehavior};
 
@@ -48,10 +44,6 @@ const LINK_QUERIES: [(&str, &str); 4] = [
     ),
 ];
 
-/// Whether the library holds data LoreForge cannot yet put in a backup.
-const NEEDS_CALIBRE_SQL: &str = "SELECT EXISTS(SELECT 1 FROM preferences \
-    WHERE key = 'user_categories' AND NOT (json_valid(val) AND json(val) = '{}'))";
-
 /// What [`CalibreLibrary::backup_metadata`] did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct BackupSummary {
@@ -60,9 +52,6 @@ pub struct BackupSummary {
     /// Backups that could not be written, for example because the book folder is missing. These
     /// books stay marked, so a later run retries them.
     pub failed: usize,
-    /// Books left marked for Calibre because the library has user categories, which LoreForge
-    /// cannot yet back up.
-    pub left_for_calibre: usize,
 }
 
 impl CalibreLibrary {
@@ -73,7 +62,7 @@ impl CalibreLibrary {
     ///
     /// # Returns
     ///
-    /// How many backups were written, failed, or left for Calibre (see [`BackupSummary`]).
+    /// How many backups were written and how many failed (see [`BackupSummary`]).
     ///
     /// # Errors
     ///
@@ -88,10 +77,6 @@ impl CalibreLibrary {
             .query_map([], |row| row.get(0))?
             .collect::<rusqlite::Result<_>>()?;
         let mut summary = BackupSummary::default();
-        if self.backups_need_calibre()? {
-            summary.left_for_calibre = marked.len();
-            return Ok(summary);
-        }
         for book in marked {
             match self.backup_book(book) {
                 Ok(()) => summary.written += 1,
@@ -107,24 +92,9 @@ impl CalibreLibrary {
     /// Back up `book` right after a change. A failure only leaves the book marked, because the
     /// change itself has already been saved.
     pub(super) fn backup_after_change(&self, book: BookId) {
-        let result = self.backups_need_calibre().and_then(|needs_calibre| {
-            if needs_calibre {
-                Ok(())
-            } else {
-                self.backup_book(book)
-            }
-        });
-        if let Err(error) = result {
+        if let Err(error) = self.backup_book(book) {
             tracing::warn!(%book, %error, "could not write metadata backup; it stays queued");
         }
-    }
-
-    /// Whether backups must be left to Calibre (see the module documentation).
-    fn backups_need_calibre(&self) -> Result<bool, LibraryError> {
-        Ok(self
-            .conn
-            .prepare_cached(NEEDS_CALIBRE_SQL)?
-            .query_row([], |row| row.get(0))?)
     }
 
     /// Write one book's backup and clear its mark.
@@ -137,7 +107,12 @@ impl CalibreLibrary {
         let transaction = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
         match self.book(book) {
             Ok(record) => {
-                let document = opf::render(&record, &self.links(book)?, &self.custom_columns()?);
+                let document = opf::render(
+                    &record,
+                    &self.links(book)?,
+                    &self.custom_columns()?,
+                    &self.user_categories()?,
+                );
                 let path = self.root.join(&record.path).join(OPF_FILE);
                 self.files.write_atomically(&path, document.as_bytes())?;
             }
@@ -313,22 +288,28 @@ mod tests {
     }
 
     #[test]
-    fn user_categories_leave_backups_to_calibre() -> Result<(), LibraryError> {
+    fn user_categories_are_backed_up_with_the_books_items() -> Result<(), LibraryError> {
         let (mut library, files) = library_with_dune();
         library.conn.execute_batch(
-            "INSERT OR REPLACE INTO preferences(key, val)
-                 VALUES ('user_categories', '{\"Fav\": [[\"Frank Herbert\", \"authors\", 0]]}');",
+            "INSERT OR REPLACE INTO preferences(key, val) VALUES ('user_categories',
+                 '{\"Fav\": [[\"Herbert, Frank\", \"authors\", 0], [\"scifi\", \"tags\", 0],
+                   [\"SCIFI\", \"tags\", 0], [\"4\", \"rating\", 0]], \"Empty\": []}');",
         )?;
 
         library.set_tags(BOOK, &["scifi"])?;
 
-        assert!(!files.exists(Path::new(OPF)));
-        assert_eq!(marked(&library), 1);
+        let opf = files.text(Path::new(OPF)).expect("backup written");
+        assert!(opf.contains(
+            "<meta name=\"calibre:user_categories\" content=\"{&quot;Fav&quot;: \
+             [[&quot;Herbert, Frank&quot;, &quot;authors&quot;], [&quot;scifi&quot;, \
+             &quot;tags&quot;]], &quot;Empty&quot;: []}\"/>"
+        ));
+        assert_eq!(marked(&library), 0);
         Ok(())
     }
 
     #[test]
-    fn empty_user_categories_allow_backups() -> Result<(), LibraryError> {
+    fn empty_user_categories_write_no_entry() -> Result<(), LibraryError> {
         let (mut library, files) = library_with_dune();
         library.conn.execute_batch(
             "INSERT OR REPLACE INTO preferences(key, val) VALUES ('user_categories', '{ }');",
@@ -336,7 +317,8 @@ mod tests {
 
         library.set_tags(BOOK, &["scifi"])?;
 
-        assert!(files.exists(Path::new(OPF)));
+        let opf = files.text(Path::new(OPF)).expect("backup written");
+        assert!(!opf.contains("user_categories"));
         Ok(())
     }
 

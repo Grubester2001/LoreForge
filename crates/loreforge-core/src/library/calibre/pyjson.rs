@@ -1,14 +1,16 @@
-//! JSON written exactly as Python's `json.dumps(value, ensure_ascii=False)` writes it, which is
-//! how Calibre stores JSON inside `metadata.opf` backups.
+//! JSON written exactly as Python's `json.dumps` writes it, the way Calibre stores JSON:
+//! [`to_string`] for values inside `metadata.opf` backups and [`to_pref_string`] for library
+//! preferences.
 //!
 //! The differences from `serde_json`'s compact output: `", "` and `": "` separators, and floats
 //! in Python's `repr` form (`2.0` keeps its `.0`, `1e16` is written `1e+16`). Object keys keep
 //! their order, because the `preserve_order` feature of `serde_json` is enabled.
 
+use std::fmt::Write as _;
 use std::io;
 
 use serde_json::Value;
-use serde_json::ser::{Formatter, Serializer};
+use serde_json::ser::{Formatter, PrettyFormatter, Serializer};
 
 /// Serialize `value` the way Python's `json.dumps(value, ensure_ascii=False)` does.
 pub(super) fn to_string(value: &Value) -> String {
@@ -20,6 +22,37 @@ pub(super) fn to_string(value: &Value) -> String {
     }
     // serde_json only ever writes UTF-8.
     String::from_utf8(out).unwrap_or_default()
+}
+
+/// Serialize `value` the way Calibre stores library preferences, as Python's
+/// `json.dumps(value, indent=2)` does: two-space indentation, `": "` after keys, and every
+/// non-ASCII character escaped as `\uXXXX` (UTF-16 code units, lower-case hex). Keys are written
+/// in the order `value` holds them. Preferences hold no floats, so floats are not converted to
+/// Python's form here.
+pub(super) fn to_pref_string(value: &Value) -> String {
+    let mut out = Vec::with_capacity(256);
+    let mut serializer = Serializer::with_formatter(&mut out, PrettyFormatter::with_indent(b"  "));
+    if serde::Serialize::serialize(value, &mut serializer).is_err() {
+        return String::new();
+    }
+    let pretty = String::from_utf8(out).unwrap_or_default();
+    if pretty.is_ascii() {
+        return pretty;
+    }
+    // Non-ASCII characters only occur inside JSON strings, where an escape means the same.
+    let mut escaped = String::with_capacity(pretty.len() + 16);
+    for character in pretty.chars() {
+        if character.is_ascii() {
+            escaped.push(character);
+        } else {
+            let mut units = [0_u16; 2];
+            for unit in character.encode_utf16(&mut units) {
+                // `write!` into a String cannot fail, so its `Result` is ignored.
+                let _ = write!(escaped, "\\u{unit:04x}");
+            }
+        }
+    }
+    escaped
 }
 
 /// A float in Python's `repr` form: the shortest digits that read back as the same number, in
@@ -149,6 +182,16 @@ mod tests {
         assert_eq!(
             to_string(&value),
             r#"{"b": [1, 2.0, "é", null, true], "a": {"x": "q\"\n\u0001"}, "empty": {}, "list": []}"#
+        );
+    }
+
+    #[test]
+    fn preferences_match_python_indented_ascii_dumps() {
+        let value = json!({"Ärger": ["\u{1d11e}", {}], "a": []});
+
+        assert_eq!(
+            to_pref_string(&value),
+            "{\n  \"\\u00c4rger\": [\n    \"\\ud834\\udd1e\",\n    {}\n  ],\n  \"a\": []\n}"
         );
     }
 }

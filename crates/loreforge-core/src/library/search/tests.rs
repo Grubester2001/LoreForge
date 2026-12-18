@@ -8,7 +8,9 @@ use jiff::tz::TimeZone;
 
 use super::*;
 use crate::library::ids::AuthorId;
-use crate::library::model::{Author, BookFile, CustomValue, Rating, SeriesEntry};
+use crate::library::model::{
+    Author, BookFile, CategoryItem, CustomValue, Rating, SeriesEntry, UserCategory,
+};
 
 fn time(text: &str) -> Timestamp {
     text.parse().expect("valid timestamp")
@@ -291,4 +293,124 @@ fn dates_use_the_local_calendar_day() {
     let query = Query::parse("pubdate:1965-08-02").expect("valid query");
 
     assert!(query.matches(&books[0], &context));
+}
+
+fn item(value: &str, field: &str) -> CategoryItem {
+    CategoryItem {
+        value: value.to_owned(),
+        field: field.to_owned(),
+    }
+}
+
+/// Saved searches, virtual libraries and user categories shaped like the ones probed with
+/// `calibredb search`.
+fn definitions() -> SearchDefinitions {
+    let pairs = |entries: &[(&str, &str)]| {
+        entries
+            .iter()
+            .map(|(name, query)| ((*name).to_owned(), (*query).to_owned()))
+            .collect()
+    };
+    let category = |name: &str, items: Vec<CategoryItem>| UserCategory {
+        name: name.to_owned(),
+        items,
+    };
+    SearchDefinitions {
+        saved_searches: pairs(&[
+            ("Classics", "tags:classic"),
+            ("My Search", "dune"),
+            ("Loop", "search:Loop2"),
+            ("Loop2", "search:loop"),
+        ]),
+        virtual_libraries: pairs(&[("SF", "tags:sf"), ("Old", "search:classics")]),
+        user_categories: vec![
+            category(
+                "Fav",
+                vec![
+                    item("Frank Herbert", "authors"),
+                    item("fantasy", "tags"),
+                    item("Ghost", "tags"),
+                ],
+            ),
+            category("Fav.Sub", vec![item("SF", "tags")]),
+            category("Empty", Vec::new()),
+            category(
+                "Mixed",
+                vec![
+                    item("2", "rating"),
+                    item("French", "languages"),
+                    item("isbn:9780441013593", "identifiers"),
+                    item("space opera", "#genre"),
+                    item("x", "no such field"),
+                ],
+            ),
+        ],
+    }
+}
+
+fn found_with(books: &[Book], query: &str) -> Result<Vec<i64>, SearchError> {
+    let parsed = Query::parse_with(query, &definitions())?;
+    Ok(search(books, &parsed, &context())
+        .into_iter()
+        .map(BookId::get)
+        .collect())
+}
+
+#[test]
+fn saved_searches_and_virtual_libraries_follow_calibre() -> Result<(), SearchError> {
+    let books = library();
+    let cases: &[(&str, &[i64])] = &[
+        ("search:Classics", &[1, 3, 4]),
+        ("SEARCH:classics", &[1, 3, 4]),
+        ("search:\"=classics\"", &[1, 3, 4]),
+        ("search:\"My Search\"", &[1, 2]),
+        ("vl:SF", &[1, 2]),
+        ("VL:SF", &[1, 2]),
+        ("vl:Old and not search:\"my search\"", &[3, 4]),
+        ("vl:", &[]),
+    ];
+    for (query, expected) in cases {
+        assert_eq!(found_with(&books, query)?, *expected, "{query}");
+    }
+    assert_eq!(
+        found_with(&books, "search:Class"),
+        Err(SearchError::UnknownSavedSearch("Class".to_owned()))
+    );
+    assert_eq!(
+        found_with(&books, "vl:sf"),
+        Err(SearchError::UnknownVirtualLibrary("sf".to_owned()))
+    );
+    assert_eq!(
+        found_with(&books, "search:Loop"),
+        Err(SearchError::Recursive("Loop".to_owned()))
+    );
+    assert!(matches!(
+        Query::parse("search:Classics"),
+        Err(SearchError::UnknownSavedSearch(_))
+    ));
+    Ok(())
+}
+
+#[test]
+fn user_categories_follow_calibre() -> Result<(), SearchError> {
+    let books = library();
+    let cases: &[(&str, &[i64])] = &[
+        ("@Fav:xx", &[1, 2, 4, 5]),
+        ("@fav:anything", &[1, 2, 4, 5]),
+        ("@Fav:x", &[]),
+        ("@Fav:\"\"", &[]),
+        ("not @Fav:x", ALL),
+        ("@Fav:false", &[3, 6]),
+        ("@Fav:FALSE", &[1, 2, 4, 5]),
+        ("@Fav.Sub:xx", &[1, 2]),
+        ("@Empty:xx", &[]),
+        ("@Empty:false", ALL),
+        ("@Nope:false", &[]),
+        ("@Mixed:xx", &[1, 3, 5]),
+        ("@Fav", &[]),
+    ];
+    for (query, expected) in cases {
+        assert_eq!(found_with(&books, query)?, *expected, "{query}");
+    }
+    Ok(())
 }

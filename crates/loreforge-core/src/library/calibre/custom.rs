@@ -784,7 +784,7 @@ mod tests {
         }
         let book = library.book(BOOK)?;
 
-        let opf = super::super::opf::render(&book, &Vec::new(), &library.custom_columns()?);
+        let opf = super::super::opf::render(&book, &Vec::new(), &library.custom_columns()?, &[]);
 
         let ours: Vec<&str> = opf
             .lines()

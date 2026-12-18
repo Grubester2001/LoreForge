@@ -43,6 +43,19 @@ pub(super) fn contains_folded(haystack: &str, folded_needle: &str) -> bool {
     fold(haystack).contains(folded_needle)
 }
 
+/// `text` in lower case, the way [`equals_ignoring_case`] compares it; borrowed when it is
+/// already lower-case ASCII.
+pub(super) fn lowercase(text: &str) -> Cow<'_, str> {
+    if text
+        .bytes()
+        .all(|byte| byte.is_ascii() && !byte.is_ascii_uppercase())
+    {
+        Cow::Borrowed(text)
+    } else {
+        Cow::Owned(text.chars().flat_map(char::to_lowercase).collect())
+    }
+}
+
 /// Whether `text` equals `lower_needle` (already lower case), ignoring case but not accents.
 pub(super) fn equals_ignoring_case(text: &str, lower_needle: &str) -> bool {
     text.chars()

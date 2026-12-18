@@ -6,7 +6,7 @@ use jiff::civil::Date;
 use super::SearchContext;
 use super::fields::Field;
 use super::parse::{Comparison, Expr, Predicate, Term, TextTest};
-use super::text::{contains_folded, equals_ignoring_case};
+use super::text::{contains_folded, equals_ignoring_case, lowercase};
 use crate::library::model::{Book, CustomValue, Rating};
 
 /// Calibre's placeholder date for "no date", which date comparisons treat as a real (very early)
@@ -170,6 +170,7 @@ fn text_test(value: &str, test: &TextTest) -> bool {
         TextTest::Contains(needle) => contains_folded(value, needle),
         TextTest::Exact(needle) => equals_ignoring_case(value, needle),
         TextTest::Regex(regex) => regex.is_match(value),
+        TextTest::OneOf(values) => values.contains(lowercase(value).as_ref()),
         TextTest::HasValue(wanted) => value.is_empty() != *wanted,
     }
 }

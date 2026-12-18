@@ -66,6 +66,20 @@ impl Field {
             _ => return None,
         })
     }
+
+    /// Whether `field:"=value"` is a plain case-insensitive comparison with each of the field's
+    /// text values, so several such tests can be answered by one set lookup.
+    pub(super) const fn compares_as_text(&self) -> bool {
+        matches!(
+            self,
+            Self::Authors
+                | Self::Tags
+                | Self::Series
+                | Self::Publisher
+                | Self::Formats
+                | Self::Languages
+        )
+    }
 }
 
 #[cfg(test)]

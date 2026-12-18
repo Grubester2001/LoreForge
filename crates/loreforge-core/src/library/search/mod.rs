@@ -17,6 +17,11 @@
 //! * `identifiers:isbn:978` (also `isbn:978`), `languages:french`, `cover:true`, yes/no columns
 //!   with `#read:yes`.
 //! * `and`, `or`, `not` and parentheses; terms side by side are joined with `and`.
+//! * With [`SearchDefinitions`] from the library: `search:name` runs a saved search (the name
+//!   ignores case), `vl:name` a virtual library (the name must match exactly), and
+//!   `@category:anything` finds books with any value in a user category (`@category:false`:
+//!   none). As in Calibre, a value shorter than two characters after `@category:` matches
+//!   nothing, and a category's subcategories do not count as part of it.
 //!
 //! Full-text search of book contents needs text extracted from the book files and arrives with
 //! the format readers.
@@ -26,6 +31,8 @@ mod fields;
 mod parse;
 mod text;
 
+use std::collections::BTreeMap;
+
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use jiff::{Timestamp, ToSpan};
@@ -33,7 +40,7 @@ use rayon::prelude::{IntoParallelRefIterator, ParallelIterator};
 use thiserror::Error;
 
 use crate::library::ids::BookId;
-use crate::library::model::Book;
+use crate::library::model::{Book, UserCategory};
 
 /// Why a query could not be understood.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -44,6 +51,26 @@ pub enum SearchError {
     /// A `~` value is not a valid regular expression.
     #[error("invalid regular expression: {0}")]
     Regex(String),
+    /// `search:name` names no saved search.
+    #[error("unknown saved search: {0}")]
+    UnknownSavedSearch(String),
+    /// `vl:name` names no virtual library.
+    #[error("no such virtual library: {0}")]
+    UnknownVirtualLibrary(String),
+    /// A saved search or virtual library refers back to itself, directly or through others.
+    #[error("saved search or virtual library refers to itself: {0}")]
+    Recursive(String),
+}
+
+/// The named searches and categories a query can refer to, as stored in the library.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SearchDefinitions {
+    /// Saved searches: name to query.
+    pub saved_searches: BTreeMap<String, String>,
+    /// Virtual libraries: name to query.
+    pub virtual_libraries: BTreeMap<String, String>,
+    /// User categories, in the library's order.
+    pub user_categories: Vec<UserCategory>,
 }
 
 /// A parsed search query, ready to test books against.
@@ -57,10 +84,14 @@ impl Query {
     ///
     /// An empty query matches every book.
     ///
+    /// Saved searches, virtual libraries and user categories are unknown here; use
+    /// [`Self::parse_with`] for queries that refer to them.
+    ///
     /// # Errors
     ///
-    /// Returns [`SearchError::Syntax`] for a malformed query and [`SearchError::Regex`] for an
-    /// invalid regular expression.
+    /// Returns [`SearchError::Syntax`] for a malformed query, [`SearchError::Regex`] for an
+    /// invalid regular expression and [`SearchError::UnknownSavedSearch`] or
+    /// [`SearchError::UnknownVirtualLibrary`] for any `search:` or `vl:` term.
     ///
     /// # Examples
     ///
@@ -71,7 +102,39 @@ impl Query {
     /// assert!(Query::parse("dune or").is_err());
     /// ```
     pub fn parse(query: &str) -> Result<Self, SearchError> {
-        parse::parse(query).map(|expr| Self { expr })
+        Self::parse_with(query, &SearchDefinitions::default())
+    }
+
+    /// Parse a query that may refer to the library's saved searches, virtual libraries and user
+    /// categories. Their current definitions are copied into the query, so later changes to
+    /// `definitions` do not affect it.
+    ///
+    /// # Arguments
+    ///
+    /// * `query` - The query text.
+    /// * `definitions` - The library's named searches and categories, for example from
+    ///   `CalibreLibrary::search_definitions`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::parse`], for the query and any saved search or virtual library it uses, plus
+    /// [`SearchError::UnknownSavedSearch`], [`SearchError::UnknownVirtualLibrary`] and
+    /// [`SearchError::Recursive`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use loreforge_core::library::search::{Query, SearchDefinitions};
+    ///
+    /// let mut definitions = SearchDefinitions::default();
+    /// definitions
+    ///     .saved_searches
+    ///     .insert("Classics".to_owned(), "tags:classic".to_owned());
+    /// assert!(Query::parse_with("search:classics and rating:>3", &definitions).is_ok());
+    /// assert!(Query::parse_with("search:missing", &definitions).is_err());
+    /// ```
+    pub fn parse_with(query: &str, definitions: &SearchDefinitions) -> Result<Self, SearchError> {
+        parse::parse(query, definitions).map(|expr| Self { expr })
     }
 
     /// Whether `book` matches the query.
