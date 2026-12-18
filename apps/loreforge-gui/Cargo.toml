@@ -1,0 +1,29 @@
+[package]
+name = "loreforge-gui"
+description = "LoreForge desktop application"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "loreforge"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow = "1"
+dotenvy = "0.15"
+eframe = "0.38"
+loreforge-core = { version = "0.1.0", path = "../../crates/loreforge-core" }
+tracing = "0.1"
+
+[build-dependencies]
+winresource = "0.1"
+
+[dev-dependencies]
+egui_kittest = "0.38"

@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=LoreForge
+GenericName=E-book and Audiobook Manager
+Comment=Manage, read and listen to your e-book and audiobook library
+Exec=loreforge
+Icon=loreforge
+Terminal=false
+Categories=Office;Viewer;Audio;
+StartupWMClass=loreforge

@@ -1,0 +1,6 @@
+/target
+
+# Local secrets and configuration: never commit
+.env
+.env.*
+!.env.example
