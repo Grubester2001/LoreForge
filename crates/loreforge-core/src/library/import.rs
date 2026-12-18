@@ -110,41 +110,65 @@ pub fn guess_from_file_name(stem: &str) -> (String, Vec<String>) {
 ///
 /// Returns the I/O error if a folder cannot be listed.
 pub fn scan_folder(folder: &Path, recursive: bool) -> io::Result<Vec<NewBook>> {
-    // Keyed by (folder, lower-case name) so the same name in different case is one book; a
-    // BTreeMap keeps the result in a stable, sorted order.
-    let mut groups: BTreeMap<(PathBuf, String), Vec<PathBuf>> = BTreeMap::new();
+    let mut files = Vec::new();
     let mut pending = vec![folder.to_path_buf()];
     while let Some(current) = pending.pop() {
         for entry in std::fs::read_dir(&current)? {
             let entry = entry?;
-            let path = entry.path();
             let kind = entry.file_type()?;
             if kind.is_dir() {
                 if recursive {
-                    pending.push(path);
+                    pending.push(entry.path());
                 }
-            } else if kind.is_file() && is_book_file(&path) {
-                let stem = path
-                    .file_stem()
-                    .map_or_else(String::new, |stem| stem.to_string_lossy().to_lowercase());
-                groups
-                    .entry((current.clone(), stem))
-                    .or_default()
-                    .push(path);
+            } else if kind.is_file() {
+                files.push(entry.path());
             }
         }
     }
-    Ok(groups
+    Ok(group_files(files))
+}
+
+/// Group files into books: files with a [`BOOK_EXTENSIONS`] extension and the same name (in any
+/// case) in the same folder become one book with several formats; other files are ignored.
+///
+/// # Arguments
+///
+/// * `files` - Paths of files, in any order.
+///
+/// # Returns
+///
+/// The books, ordered by folder and name, each with its files sorted.
+///
+/// # Examples
+///
+/// ```
+/// use loreforge_core::library::import::group_files;
+///
+/// let books = group_files(["in/Dune.epub".into(), "in/dune.PDF".into(), "in/notes.tmp".into()]);
+/// assert_eq!(books.len(), 1);
+/// assert_eq!(books[0].files.len(), 2);
+/// ```
+pub fn group_files(files: impl IntoIterator<Item = PathBuf>) -> Vec<NewBook> {
+    // Keyed by (folder, lower-case name); a BTreeMap keeps the result in a stable, sorted order.
+    let mut groups: BTreeMap<(PathBuf, String), Vec<PathBuf>> = BTreeMap::new();
+    for path in files.into_iter().filter(|path| is_book_file(path)) {
+        let folder = path.parent().map_or_else(PathBuf::new, Path::to_path_buf);
+        let stem = path
+            .file_stem()
+            .map_or_else(String::new, |stem| stem.to_string_lossy().to_lowercase());
+        groups.entry((folder, stem)).or_default().push(path);
+    }
+    groups
         .into_values()
         .map(|mut files| {
             files.sort();
             NewBook::from_files(files)
         })
-        .collect())
+        .collect()
 }
 
 /// Whether `path` has one of the [`BOOK_EXTENSIONS`].
-fn is_book_file(path: &Path) -> bool {
+pub(crate) fn is_book_file(path: &Path) -> bool {
     path.extension()
         .and_then(|extension| extension.to_str())
         .is_some_and(|extension| {

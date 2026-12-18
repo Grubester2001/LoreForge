@@ -26,6 +26,7 @@ deunicode = "1"
 dirs = "7"
 isolang = "2"
 jiff = { version = "1", default-features = false, features = ["std"] }
+notify = "9"
 rayon = "1"
 regex = "1"
 rusqlite = { version = "0.44", features = ["bundled", "functions"] }

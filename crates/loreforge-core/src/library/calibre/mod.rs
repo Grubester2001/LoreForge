@@ -15,6 +15,7 @@
 //!   (see [`layout`]).
 
 mod add;
+mod auto_add;
 mod backup;
 mod custom;
 mod files;
@@ -38,6 +39,7 @@ use rusqlite::{Connection, OpenFlags};
 use thiserror::Error;
 
 pub use self::add::{AddOutcome, DuplicateReason, Duplicates};
+pub use self::auto_add::{AutoAddOptions, AutoAdded};
 pub use self::backup::{BackupSummary, OPF_FILE};
 pub use self::custom::{CustomColumn, CustomDatatype};
 use self::files::{LibraryFiles, OsFiles};

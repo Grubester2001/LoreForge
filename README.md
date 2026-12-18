@@ -7,8 +7,8 @@ audiobooks as first-class books: same library, same metadata, same devices.
 **Status:** Phase 1 (library core) in progress. `loreforge-core` can read Calibre libraries,
 edit every standard metadata field and custom column (keeping book folders and `metadata.opf`
 backups in step the way Calibre does), add books with duplicate detection, and search with
-Calibre's search language, including saved searches, virtual libraries and user categories;
-the desktop app does not show a library yet. The roadmap and
+Calibre's search language, including saved searches, virtual libraries and user categories,
+and add books dropped into a watched folder; the desktop app does not show a library yet. The roadmap and
 checklist live in the shared LoreForge Roadmap & Checklist document.
 
 ## Platforms

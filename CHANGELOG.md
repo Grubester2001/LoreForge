@@ -53,6 +53,12 @@ All notable changes to LoreForge are recorded here. The format follows
   `vl:name` and `@category:value` with Calibre's rules (checked against `calibredb search`).
   Large user categories are matched with one set lookup per field, so a 1,000-author category
   searches 100,000 books in about 3.5 ms.
+- Automatic adding from a watched folder: `watch::FolderWatcher` reports book files that
+  appear in a folder (and those already there) once they have stopped changing, and
+  `CalibreLibrary::auto_add` adds them, grouping a book's formats. Removing the originals
+  afterwards, as Calibre does, is an option; skipped duplicates and failed files always stay.
+  Uses the operating system's change notifications through the `notify` crate.
+- `import::group_files` groups any list of files into books the way `scan_folder` does.
 - LoreForge-only data lives in a separate `loreforge.db` in the per-user data folder
   (`%LOCALAPPDATA%\LoreForge` on Windows, `~/.local/share/LoreForge` on Linux), keyed by the
   library's id, so Calibre's Check Library never sees an unknown file. It starts with a cache of
