@@ -25,11 +25,12 @@ use std::fs::File;
 use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
 
-use encoding_rs::{Encoding, UTF_8, WINDOWS_1251};
+use encoding_rs::WINDOWS_1251;
 use zip::ZipArchive;
 
-use crate::archive::copy_replacing;
+use crate::archive::copy_changing;
 use crate::replace::replace_file;
+use crate::xml::decode_xml;
 use crate::{BookMetadata, FormatError, ReadContext};
 
 /// How much of a book is read first: the description nearly always ends well within it.
@@ -123,7 +124,7 @@ pub fn write_metadata(path: &Path, metadata: &BookMetadata) -> Result<(), Format
         write::edit(&text, metadata)?.write_to(&text, &mut written)?;
         // `move` hands the archive to the closure, which closes it before the file is replaced.
         return replace_file(path, move |target| {
-            copy_replacing(&mut archive, &name, &written, target)
+            copy_changing(&mut archive, &[(&name, &written)], target)
         });
     }
     let mut bytes = Vec::new();
@@ -163,39 +164,8 @@ fn entry_name<R: Read + Seek>(archive: &ZipArchive<R>) -> Result<String, FormatE
     Ok(name.into_owned())
 }
 
-/// The document's text: decoded by its byte-order mark, else the encoding its XML declaration
-/// names, else as UTF-8 if it is valid UTF-8 (a character cut off at the end aside) and as
-/// Windows-1251 if not. Bytes the encoding cannot decode become U+FFFD.
+/// The document's text, as [`decode_xml`] reads it, with Windows-1251 for documents that
+/// declare no encoding and are not UTF-8.
 fn decode(bytes: &[u8]) -> Cow<'_, str> {
-    if let Some((encoding, bom_length)) = Encoding::for_bom(bytes) {
-        return encoding.decode_without_bom_handling(&bytes[bom_length..]).0;
-    }
-    let encoding = declared_encoding(bytes).unwrap_or_else(|| {
-        // `error_len` is `None` when the only problem is a character cut off at the end, as
-        // when only the start of a document is read.
-        if std::str::from_utf8(bytes).map_or_else(|error| error.error_len().is_none(), |_| true) {
-            UTF_8
-        } else {
-            WINDOWS_1251
-        }
-    });
-    encoding.decode_without_bom_handling(bytes).0
-}
-
-/// The encoding named in the XML declaration at the start of `bytes`, if any is recognised.
-fn declared_encoding(bytes: &[u8]) -> Option<&'static Encoding> {
-    let start = bytes.iter().position(|byte| !byte.is_ascii_whitespace())?;
-    let declaration = bytes[start..].strip_prefix(b"<?xml")?;
-    let declaration = &declaration[..memchr::memmem::find(declaration, b"?>")?];
-    let at = memchr::memmem::find(declaration, b"encoding")?;
-    let rest = declaration[at + b"encoding".len()..].trim_ascii_start();
-    let rest = rest.strip_prefix(b"=")?.trim_ascii_start();
-    let (&quote, rest) = rest.split_first()?;
-    if quote != b'"' && quote != b'\'' {
-        return None;
-    }
-    let label = &rest[..memchr::memchr(quote, rest)?];
-    // A UTF-16 label in a document without a byte-order mark cannot be right: the declaration
-    // was just read as ASCII.
-    Encoding::for_label(label).map(Encoding::output_encoding)
+    decode_xml(bytes, WINDOWS_1251)
 }

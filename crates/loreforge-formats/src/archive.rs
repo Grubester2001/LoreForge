@@ -1,5 +1,5 @@
-//! Rewriting ZIP archives with one entry replaced, shared by the formats that live in one
-//! (EPUB, zipped FB2).
+//! Rewriting ZIP archives with some entries replaced or added, shared by the formats that live
+//! in one (EPUB, zipped FB2, DOCX).
 
 use std::io::{Read, Seek, Write};
 
@@ -8,32 +8,41 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 use crate::FormatError;
 
-/// Write a copy of `archive` to `target` with the entry `name` replaced by `content`.
+/// Write a copy of `archive` to `target` with each `(name, content)` of `changes` in place of
+/// the entry `name`, or added after the other entries if there is none.
 ///
-/// Every other entry is copied without being decompressed and compressed again; the new entry
-/// is deflated.
+/// Every other entry is copied without being decompressed and compressed again; changed and
+/// added entries are deflated.
 ///
 /// # Errors
 ///
 /// [`FormatError::Zip`] if an entry cannot be read or written, [`FormatError::Io`] if `target`
 /// cannot be written.
-pub(crate) fn copy_replacing<R: Read + Seek, W: Write + Seek>(
+pub(crate) fn copy_changing<R: Read + Seek, W: Write + Seek>(
     archive: &mut ZipArchive<R>,
-    name: &str,
-    content: &[u8],
+    changes: &[(&str, &[u8])],
     target: W,
 ) -> Result<(), FormatError> {
+    let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
     let mut writer = ZipWriter::new(target);
+    let mut written = vec![false; changes.len()];
     for index in 0..archive.len() {
         let entry = archive.by_index_raw(index)?;
-        if entry.name()? == name {
-            let options =
-                SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+        let change = changes
+            .iter()
+            .position(|&(name, _)| entry.name().is_ok_and(|entry_name| entry_name == name));
+        if let Some(change) = change {
+            let (name, content) = changes[change];
             writer.start_file(name, options)?;
             writer.write_all(content)?;
+            written[change] = true;
         } else {
             writer.raw_copy_file(entry)?;
         }
+    }
+    for (&(name, content), _) in changes.iter().zip(&written).filter(|(_, done)| !**done) {
+        writer.start_file(name, options)?;
+        writer.write_all(content)?;
     }
     writer.finish()?.flush()?;
     Ok(())

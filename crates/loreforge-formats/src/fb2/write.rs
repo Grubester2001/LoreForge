@@ -7,6 +7,8 @@ use std::ops::Range;
 use quick_xml::escape::{resolve_html5_entity, unescape_with};
 
 use super::tree::{self, Element, Node};
+use crate::tree::Name;
+use crate::xml::declaration_end;
 use crate::{BookMetadata, FormatError};
 
 /// The XML declaration of a written document, which is always UTF-8.
@@ -110,15 +112,13 @@ pub(super) fn edit(text: &str, metadata: &BookMetadata) -> Result<Edit, FormatEr
     let (mut description, range) =
         description.unwrap_or_else(|| (new("description"), root_content_start..root_content_start));
     let outer_indent = trailing_whitespace(&text[..range.start]);
-    let section_indent = child_indent(&description, outer_indent);
+    let section_indent = description.child_indent(outer_indent);
 
     let title_info = section(&mut description, &namespace, "title-info", &new);
-    let indent = child_indent(title_info, &section_indent);
-    update(
-        title_info,
-        &namespace,
-        &TITLE_ORDER,
-        &TITLE_MANAGED,
+    let indent = title_info.child_indent(&section_indent);
+    title_info.update(
+        &names(&namespace, &TITLE_ORDER),
+        &names(&namespace, &TITLE_MANAGED),
         title_elements(metadata, &new),
         &indent,
         &section_indent,
@@ -130,12 +130,10 @@ pub(super) fn edit(text: &str, metadata: &BookMetadata) -> Result<Edit, FormatEr
         .any(|child| child.is(&namespace, "publish-info"));
     if has_publish_info || !publish.is_empty() {
         let publish_info = section(&mut description, &namespace, "publish-info", &new);
-        let indent = child_indent(publish_info, &section_indent);
-        update(
-            publish_info,
-            &namespace,
-            &PUBLISH_ORDER,
-            &PUBLISH_MANAGED,
+        let indent = publish_info.child_indent(&section_indent);
+        publish_info.update(
+            &names(&namespace, &PUBLISH_ORDER),
+            &names(&namespace, &PUBLISH_MANAGED),
             publish,
             &indent,
             &section_indent,
@@ -151,38 +149,14 @@ pub(super) fn edit(text: &str, metadata: &BookMetadata) -> Result<Edit, FormatEr
     })
 }
 
-/// Where the text after the XML declaration starts (0 without one).
-fn declaration_end(text: &str) -> usize {
-    let trimmed = text.trim_start();
-    if !trimmed.starts_with("<?xml") {
-        return 0;
-    }
-    let start = text.len() - trimmed.len();
-    trimmed.find("?>").map_or(0, |end| start + end + 2)
-}
-
 /// The white space at the end of `text`.
 fn trailing_whitespace(text: &str) -> &str {
     &text[text.trim_end().len()..]
 }
 
-/// The white space put before each child of `parent`: what its first child element has, else
-/// one level deeper than `parent_indent` (none if the document is not indented).
-fn child_indent(parent: &Element, parent_indent: &str) -> String {
-    let existing = parent.children.iter().enumerate().find_map(|(at, child)| {
-        let Node::Element(_) = child else { return None };
-        match at.checked_sub(1).map(|before| &parent.children[before]) {
-            Some(Node::Text(text)) if text.trim().is_empty() => Some(text.clone()),
-            _ => Some(String::new()),
-        }
-    });
-    existing.unwrap_or_else(|| {
-        if parent_indent.contains('\n') {
-            format!("{parent_indent} ")
-        } else {
-            String::new()
-        }
-    })
+/// `locals` as names in `namespace`.
+fn names<'a>(namespace: &'a str, locals: &[&'a str]) -> Vec<Name<'a>> {
+    locals.iter().map(|&local| (namespace, local)).collect()
 }
 
 /// The first section `local` of the description, created at its place in schema order if
@@ -198,94 +172,15 @@ fn section<'a>(
         .iter()
         .position(|child| matches!(child, Node::Element(element) if element.is(namespace, local)));
     let at = found.unwrap_or_else(|| {
-        let indent = child_indent(description, "");
-        let at = insertion_point(description, namespace, &DESCRIPTION_ORDER, local);
-        insert(description, at, new(local), &indent)
+        let indent = description.child_indent("");
+        let at =
+            description.insertion_point(&names(namespace, &DESCRIPTION_ORDER), (namespace, local));
+        description.insert_indented(at, new(local), &indent)
     });
     match &mut description.children[at] {
         Node::Element(element) => element,
         Node::Text(_) | Node::Other(_) => unreachable!("`at` is the index of an element"),
     }
-}
-
-/// Replace the `managed` children of `parent` with `elements`, each put at its place in
-/// `order` with `indent` before it. `close_indent` goes before the end tag of a parent that
-/// had no children.
-fn update(
-    parent: &mut Element,
-    namespace: &str,
-    order: &[&str],
-    managed: &[&str],
-    elements: Vec<Element>,
-    indent: &str,
-    close_indent: &str,
-) {
-    let was_empty = !parent
-        .children
-        .iter()
-        .any(|child| matches!(child, Node::Element(_)));
-    // Remove the managed elements, each with the white space before it.
-    let mut kept: Vec<Node> = Vec::with_capacity(parent.children.len());
-    for child in std::mem::take(&mut parent.children) {
-        let is_managed = matches!(&child, Node::Element(element)
-            if element.namespace.as_deref() == Some(namespace)
-                && managed.contains(&element.local.as_str()));
-        if is_managed {
-            if matches!(kept.last(), Some(Node::Text(text)) if text.trim().is_empty()) {
-                kept.pop();
-            }
-        } else {
-            kept.push(child);
-        }
-    }
-    parent.children = kept;
-    if was_empty && !elements.is_empty() && !close_indent.is_empty() {
-        parent
-            .children
-            .retain(|child| !matches!(child, Node::Text(text) if text.trim().is_empty()));
-        parent.children.push(Node::Text(close_indent.to_owned()));
-    }
-    for element in elements {
-        let at = insertion_point(parent, namespace, order, &element.local);
-        insert(parent, at, element, indent);
-    }
-}
-
-/// Where a new `local` child of `parent` goes: before the first child that comes later in
-/// `order` (with the white space before it), else after the last element.
-fn insertion_point(parent: &Element, namespace: &str, order: &[&str], local: &str) -> usize {
-    let rank = |name: &str| order.iter().position(|candidate| *candidate == name);
-    let new_rank = rank(local);
-    let later = parent.children.iter().position(|child| {
-        matches!(child, Node::Element(element)
-            if element.namespace.as_deref() == Some(namespace)
-                && rank(&element.local) > new_rank)
-    });
-    match later {
-        Some(at) => match at.checked_sub(1).map(|before| &parent.children[before]) {
-            Some(Node::Text(text)) if text.trim().is_empty() => at - 1,
-            _ => at,
-        },
-        None => parent
-            .children
-            .iter()
-            .rposition(|child| matches!(child, Node::Element(_)))
-            // Without elements, at the start, before any closing white space.
-            .map_or(0, |last| last + 1),
-    }
-}
-
-/// Insert `element` at `at` with `indent` before it, returning the element's index.
-fn insert(parent: &mut Element, at: usize, element: Element, indent: &str) -> usize {
-    if indent.is_empty() {
-        parent.children.insert(at, Node::Element(element));
-        return at;
-    }
-    parent.children.splice(
-        at..at,
-        [Node::Text(indent.to_owned()), Node::Element(element)],
-    );
-    at + 1
 }
 
 /// An element `local` holding `text`.

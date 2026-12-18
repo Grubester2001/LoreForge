@@ -11,7 +11,7 @@ use quick_xml::{Reader, XmlVersion};
 use zip::ZipArchive;
 
 use crate::ReadContext;
-use crate::archive::copy_replacing;
+use crate::archive::copy_changing;
 use crate::opf;
 use crate::replace::replace_file;
 use crate::{BookMetadata, FormatError};
@@ -74,7 +74,7 @@ pub fn write_metadata(path: &Path, metadata: &BookMetadata) -> Result<(), Format
     )?;
     // `move` hands the archive to the closure, which closes it before the file is replaced.
     replace_file(path, move |target| {
-        copy_replacing(&mut archive, &package, new_package.as_bytes(), target)
+        copy_changing(&mut archive, &[(&package, new_package.as_bytes())], target)
     })
 }
 

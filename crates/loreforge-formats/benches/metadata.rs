@@ -1,4 +1,4 @@
-//! Benchmarks for EPUB, PDF, MOBI, comic (CBZ) and FB2 metadata.
+//! Benchmarks for EPUB, PDF, MOBI, comic (CBZ), FB2 and DOCX metadata.
 //!
 //! Measures reading and writing the metadata of a package document typical of a Calibre-made
 //! EPUB 3 (every field set, plus a 300-item manifest), and rewriting the metadata of a 20 MB
@@ -6,7 +6,8 @@
 //! writing (an appended update) the metadata of a 20 MB file with 2,000 pages. For MOBI:
 //! reading and rewriting the metadata of a 20 MB joint MOBI/KF8 book with 5,000 text records.
 //! For CBZ: reading and replacing the `ComicBookInfo` comment of a 20 MB archive of 400 pages.
-//! For FB2: reading and rewriting the description of a 20 MB book with 2,000 sections.
+//! For FB2: reading and rewriting the description of a 20 MB book with 2,000 sections. For
+//! DOCX: reading and rewriting the properties of a 20 MB document with 200 images.
 //!
 //! Run with `cargo bench -p loreforge-formats --bench metadata`.
 
@@ -19,7 +20,7 @@ use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
 use jiff::Timestamp;
 use loreforge_formats::ReadContext;
 use loreforge_formats::opf::{read_metadata, write_metadata};
-use loreforge_formats::{BookMetadata, comic, epub, fb2, mobi, pdf};
+use loreforge_formats::{BookMetadata, comic, docx, epub, fb2, mobi, pdf};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
@@ -310,12 +311,84 @@ fn fb2_benchmarks(criterion: &mut Criterion) {
     });
 }
 
+fn docx_benchmarks(criterion: &mut Criterion) {
+    let folder = tempfile::tempdir().expect("temp dir");
+    let path = folder.path().join("report.docx");
+    let mut writer = ZipWriter::new(std::fs::File::create(&path).expect("create DOCX"));
+    let openxml = "http://schemas.openxmlformats.org/";
+    let parts = [
+        (
+            "[Content_Types].xml".to_owned(),
+            format!(
+                "<Types xmlns=\"{openxml}package/2006/content-types\"><Default Extension=\"xml\" \
+                 ContentType=\"application/xml\"/></Types>"
+            ),
+        ),
+        (
+            "_rels/.rels".to_owned(),
+            format!(
+                "<Relationships xmlns=\"{openxml}package/2006/relationships\"><Relationship \
+                 Id=\"rId1\" Type=\"{openxml}officeDocument/2006/relationships/officeDocument\" \
+                 Target=\"word/document.xml\"/><Relationship Id=\"rId2\" \
+                 Type=\"{openxml}package/2006/relationships/metadata/core-properties\" \
+                 Target=\"docProps/core.xml\"/><Relationship Id=\"rId3\" \
+                 Type=\"{openxml}officeDocument/2006/relationships/extended-properties\" \
+                 Target=\"docProps/app.xml\"/></Relationships>"
+            ),
+        ),
+        (
+            "docProps/core.xml".to_owned(),
+            format!(
+                "<cp:coreProperties xmlns:cp=\"{openxml}package/2006/metadata/core-properties\" \
+                 xmlns:dc=\"http://purl.org/dc/elements/1.1/\"><dc:title>Dune</dc:title>\
+                 <dc:creator>Frank Herbert</dc:creator><cp:keywords>sf, classic</cp:keywords>\
+                 <dc:language>en-US</dc:language></cp:coreProperties>"
+            ),
+        ),
+        (
+            "docProps/app.xml".to_owned(),
+            format!(
+                "<Properties xmlns=\"{openxml}officeDocument/2006/extended-properties\">\
+                 <Company>Ace</Company></Properties>"
+            ),
+        ),
+        (
+            "word/document.xml".to_owned(),
+            "<w:p><w:r><w:t>The spice must flow.</w:t></w:r></w:p>".repeat(20_000),
+        ),
+    ];
+    for (name, content) in parts {
+        writer
+            .start_file(name, SimpleFileOptions::default())
+            .expect("part");
+        writer.write_all(content.as_bytes()).expect("part data");
+    }
+    let image = vec![0x5a_u8; 95_000];
+    for number in 0..200 {
+        let options = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+        writer
+            .start_file(format!("word/media/image{number}.png"), options)
+            .expect("image");
+        writer.write_all(&image).expect("image data");
+    }
+    writer.finish().expect("finish DOCX");
+    let metadata = docx::read_metadata(&path).expect("readable DOCX");
+
+    criterion.bench_function("docx_read_metadata_20mb", |bench| {
+        bench.iter(|| docx::read_metadata(black_box(&path)));
+    });
+    criterion.bench_function("docx_write_metadata_20mb", |bench| {
+        bench.iter(|| docx::write_metadata(black_box(&path), &metadata));
+    });
+}
+
 criterion_group!(
     benches,
     opf_benchmarks,
     pdf_benchmarks,
     mobi_benchmarks,
     comic_benchmarks,
-    fb2_benchmarks
+    fb2_benchmarks,
+    docx_benchmarks
 );
 criterion_main!(benches);

@@ -1,5 +1,9 @@
 //! Small XML helpers shared by the format modules.
 
+use std::borrow::Cow;
+
+use encoding_rs::{Encoding, UTF_8};
+
 /// Append `text` escaped for use as XML element content.
 pub(crate) fn push_text(out: &mut String, text: &str) {
     push_escaped(out, text, false);
@@ -41,6 +45,53 @@ pub(crate) fn predefined_entity(name: &str) -> Option<&'static str> {
         "apos" => "'",
         _ => return None,
     })
+}
+
+/// An XML document's text: decoded by its byte-order mark, else the encoding its XML
+/// declaration names, else as UTF-8 if it is valid UTF-8 (a character cut off at the end
+/// aside) and as `fallback` if not. Bytes the encoding cannot decode become U+FFFD.
+pub(crate) fn decode_xml<'a>(bytes: &'a [u8], fallback: &'static Encoding) -> Cow<'a, str> {
+    if let Some((encoding, bom_length)) = Encoding::for_bom(bytes) {
+        return encoding.decode_without_bom_handling(&bytes[bom_length..]).0;
+    }
+    let encoding = declared_encoding(bytes).unwrap_or_else(|| {
+        // `error_len` is `None` when the only problem is a character cut off at the end, as
+        // when only the start of a document is read.
+        if std::str::from_utf8(bytes).map_or_else(|error| error.error_len().is_none(), |_| true) {
+            UTF_8
+        } else {
+            fallback
+        }
+    });
+    encoding.decode_without_bom_handling(bytes).0
+}
+
+/// The encoding named in the XML declaration at the start of `bytes`, if any is recognised.
+fn declared_encoding(bytes: &[u8]) -> Option<&'static Encoding> {
+    let start = bytes.iter().position(|byte| !byte.is_ascii_whitespace())?;
+    let declaration = bytes[start..].strip_prefix(b"<?xml")?;
+    let declaration = &declaration[..memchr::memmem::find(declaration, b"?>")?];
+    let at = memchr::memmem::find(declaration, b"encoding")?;
+    let rest = declaration[at + b"encoding".len()..].trim_ascii_start();
+    let rest = rest.strip_prefix(b"=")?.trim_ascii_start();
+    let (&quote, rest) = rest.split_first()?;
+    if quote != b'"' && quote != b'\'' {
+        return None;
+    }
+    let label = &rest[..memchr::memchr(quote, rest)?];
+    // A UTF-16 label in a document without a byte-order mark cannot be right: the declaration
+    // was just read as ASCII.
+    Encoding::for_label(label).map(Encoding::output_encoding)
+}
+
+/// Where the text after the XML declaration starts (0 without one).
+pub(crate) fn declaration_end(text: &str) -> usize {
+    let trimmed = text.trim_start();
+    if !trimmed.starts_with("<?xml") {
+        return 0;
+    }
+    let start = text.len() - trimmed.len();
+    trimmed.find("?>").map_or(0, |end| start + end + 2)
 }
 
 #[cfg(test)]

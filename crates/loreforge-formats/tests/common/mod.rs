@@ -4,6 +4,7 @@
 //! every binary.
 #![allow(dead_code)]
 
+pub mod docx;
 pub mod mobi;
 pub mod rar;
 

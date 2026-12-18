@@ -134,6 +134,15 @@ All notable changes to LoreForge are recorded here. The format follows
   with the document's indentation, and leaves everything else in it and the book body as they
   were; the file is saved as UTF-8. Only the start of a book is read to find its metadata, so
   reading a 20 MB book takes about 35 microseconds; rewriting it takes about 20 ms.
+- DOCX metadata: `docx::read_metadata` reads a Word document's core and application
+  properties the way Calibre's `ebook-meta` does: title, authors (with the author sort Calibre
+  derives), tags from both subjects and keywords, the description as comments, languages with
+  the document's default style language as fallback, and the company as publisher, finding the
+  parts through the package relationships in transitional and strict packages (verified
+  against Calibre 9.20 with crafted packages and DOCX files converted from real EPUBs).
+  `docx::write_metadata` replaces those properties, keeps every other one, and creates missing
+  property parts with their relationships and content types. Reading a 20 MB document takes
+  about 75 microseconds and rewriting it about 30 ms.
 - `FormatError::Unsupported` for format features LoreForge cannot handle.
 - Criterion benchmarks for PDF metadata: reading a 20 MB PDF with 2,000 pages takes about
   0.2 ms and writing an update about 30 ms (most of it flushing the file to disk).
