@@ -6,10 +6,10 @@ use std::collections::{HashMap, HashSet};
 use jiff::tz::TimeZone;
 use loreforge_core::library::model::Rating;
 
-use super::ReadContext;
-use super::dates::parse_date;
 use super::tree::{Element, Package};
-use crate::{BookMetadata, Series};
+use crate::dates::parse_date;
+use crate::values::{collapse, language_code, split_authors, valid_isbn};
+use crate::{BookMetadata, ReadContext, Series};
 
 /// Identifier schemes that name the file itself rather than the book.
 const FILE_SCHEMES: [&str; 2] = ["uuid", "calibre"];
@@ -105,11 +105,6 @@ pub(super) fn read(package: &Package, context: &ReadContext) -> BookMetadata {
         descriptions.pop()
     };
     metadata
-}
-
-/// Whitespace runs collapsed to single spaces, ends trimmed.
-fn collapse(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 fn non_empty(text: Option<&str>) -> Option<String> {
@@ -230,9 +225,7 @@ fn authors(package: &Package, refines: &Refines<'_>) -> (Vec<String>, Option<Str
     }
     let authors = chosen
         .iter()
-        .flat_map(|creator| creator.text.split('&'))
-        .map(collapse)
-        .filter(|name| !name.is_empty())
+        .flat_map(|creator| split_authors(&creator.text))
         .collect();
     // EPUB 2 keeps the whole sort on the first author; EPUB 3 has one per author.
     let sort = if package.version3 {
@@ -315,17 +308,6 @@ fn rating(package: &Package) -> Option<Rating> {
     Rating::from_half_stars(half_stars)
 }
 
-/// An ISO 639-2/3 code for a language tag such as `en-US`, `fr`, `deu` or `und`.
-pub(super) fn language_code(tag: &str) -> Option<String> {
-    let primary = tag.trim().split(['-', '_']).next()?.to_ascii_lowercase();
-    match primary.len() {
-        2 => isolang::Language::from_639_1(&primary).map(|language| language.to_639_3().to_owned()),
-        3 if primary == "und" => Some(primary),
-        3 => isolang::Language::from_639_3(&primary).map(|language| language.to_639_3().to_owned()),
-        _ => None,
-    }
-}
-
 /// A `dc:identifier` as `(scheme, value)`, or `None` for one Calibre does not read as an
 /// identifier (no scheme, or a scheme naming the file such as `uuid`).
 ///
@@ -357,60 +339,4 @@ pub(super) fn identifier(element: &Element, v3: bool) -> Option<(String, String)
     };
     (!scheme.is_empty() && !value.is_empty() && !FILE_SCHEMES.contains(&scheme.as_str()))
         .then_some((scheme, value))
-}
-
-/// Whether `isbn` (digits only, `X` allowed as an ISBN-10 check digit) has a valid check digit.
-fn valid_isbn(isbn: &str) -> bool {
-    let bytes = isbn.as_bytes();
-    match bytes.len() {
-        10 => {
-            let mut sum = 0;
-            for (position, &byte) in bytes.iter().enumerate() {
-                let value = match byte {
-                    b'0'..=b'9' => u32::from(byte - b'0'),
-                    b'X' | b'x' if position == 9 => 10,
-                    _ => return false,
-                };
-                // Weights run from 10 down to 1; `position` is at most 9.
-                sum += value * (10 - u32::try_from(position).unwrap_or(0));
-            }
-            sum % 11 == 0
-        }
-        13 => {
-            let mut sum = 0;
-            for (position, &byte) in bytes.iter().enumerate() {
-                if !byte.is_ascii_digit() {
-                    return false;
-                }
-                let weight = if position % 2 == 0 { 1 } else { 3 };
-                sum += u32::from(byte - b'0') * weight;
-            }
-            sum % 10 == 0
-        }
-        _ => false,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn isbn_check_digits() {
-        assert!(valid_isbn("9780441013593"));
-        assert!(valid_isbn("0441013597"));
-        assert!(valid_isbn("080442957X"));
-        assert!(!valid_isbn("1234567890"));
-        assert!(!valid_isbn("978044101359"));
-    }
-
-    #[test]
-    fn languages_become_three_letter_codes() {
-        assert_eq!(language_code("en-US").as_deref(), Some("eng"));
-        assert_eq!(language_code("EN").as_deref(), Some("eng"));
-        assert_eq!(language_code("pt_BR").as_deref(), Some("por"));
-        assert_eq!(language_code("deu").as_deref(), Some("deu"));
-        assert_eq!(language_code("und").as_deref(), Some("und"));
-        assert_eq!(language_code("xx-bogus"), None);
-    }
 }

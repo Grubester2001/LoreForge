@@ -7,44 +7,14 @@
 //! that carry the fields of [`BookMetadata`] and keeps everything else (other creators such as
 //! editors, the package's unique identifier, cover entries, unknown metas) as it was.
 
-mod dates;
 mod read;
 mod tree;
 mod write;
 
 use jiff::Timestamp;
-use jiff::civil::Date;
-use jiff::tz::TimeZone;
 
 use self::tree::Scope;
-use crate::{BookMetadata, FormatError};
-
-/// The time zone and date that dates without a time zone or a day are read with.
-#[derive(Debug, Clone)]
-pub struct ReadContext {
-    time_zone: TimeZone,
-    today: Date,
-}
-
-impl ReadContext {
-    /// The system time zone and today's date.
-    #[must_use]
-    pub fn now() -> Self {
-        Self::at(Timestamp::now(), TimeZone::system())
-    }
-
-    /// A fixed moment and time zone, for reproducible results.
-    ///
-    /// # Arguments
-    ///
-    /// * `now` - The moment that gives "today".
-    /// * `time_zone` - The zone of dates written without one (in EPUB 2 files).
-    #[must_use]
-    pub fn at(now: Timestamp, time_zone: TimeZone) -> Self {
-        let today = time_zone.to_datetime(now).date();
-        Self { time_zone, today }
-    }
-}
+use crate::{BookMetadata, FormatError, ReadContext};
 
 /// Read the metadata from an OPF package document.
 ///
@@ -61,7 +31,8 @@ impl ReadContext {
 /// # Examples
 ///
 /// ```
-/// use loreforge_formats::opf::{ReadContext, read_metadata};
+/// use loreforge_formats::ReadContext;
+/// use loreforge_formats::opf::read_metadata;
 ///
 /// let opf = r#"<package xmlns="http://www.idpf.org/2007/opf" version="2.0">
 ///   <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">

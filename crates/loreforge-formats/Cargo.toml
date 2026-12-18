@@ -15,10 +15,16 @@ bench = false
 workspace = true
 
 [dependencies]
+aes = "0.9.4"
+flate2 = { version = "1.1.11", default-features = false, features = ["zlib-rs"] }
 isolang = "2"
 jiff = "1"
 loreforge-core = { version = "0.1.0", path = "../loreforge-core" }
+md-5 = "0.11.0"
+memchr = "2.8.4"
 quick-xml = "0.42"
+regex = "1"
+sha2 = "0.11.3"
 thiserror = "2"
 tracing = "0.1"
 # Only the codecs EPUB and CBZ files use: stored, and deflate through the pure-Rust zlib-rs.

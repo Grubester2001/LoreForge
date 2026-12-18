@@ -19,6 +19,13 @@ pub enum FormatError {
         /// The parser's description of the problem.
         reason: String,
     },
+    /// The file is encrypted in a way that cannot be opened without a password, or with a
+    /// security handler LoreForge does not implement.
+    #[error("the file is encrypted: {reason}")]
+    Encrypted {
+        /// Why it cannot be opened.
+        reason: &'static str,
+    },
     /// The file lacks a part the format requires, e.g. an EPUB without a package document.
     #[error("not a valid {format}: {reason}")]
     Invalid {

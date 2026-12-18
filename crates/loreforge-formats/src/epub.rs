@@ -11,7 +11,8 @@ use quick_xml::{Reader, XmlVersion};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
-use crate::opf::{self, ReadContext};
+use crate::ReadContext;
+use crate::opf;
 use crate::{BookMetadata, FormatError};
 
 /// Where every EPUB names its package document.

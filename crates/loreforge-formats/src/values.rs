@@ -1,0 +1,110 @@
+//! Rules for individual metadata values that Calibre applies the same way in every format.
+
+use std::sync::LazyLock;
+
+use regex::Regex;
+
+/// `and` or `with` between two names, as Calibre's `string_to_authors` reads it.
+static AUTHOR_CONJUNCTION: LazyLock<Regex> = LazyLock::new(|| {
+    // A literal pattern known to compile; `LazyLock` builds it once on first use.
+    Regex::new(r"(?i),?\s+(?:and|with)\s+").expect("valid regular expression")
+});
+
+/// Whitespace runs collapsed to single spaces, ends trimmed.
+pub(crate) fn collapse(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// The names in an author field: split on `&` and on `and` / `with` between words (with an
+/// optional comma before), whitespace collapsed, empty names dropped.
+///
+/// `"Tom and Jerry"` is two authors, as is `"A, with B"`; `"Andrew Sandwith"` is one.
+pub(crate) fn split_authors(text: &str) -> impl Iterator<Item = String> {
+    AUTHOR_CONJUNCTION
+        .replace_all(text, "&")
+        .split('&')
+        .map(collapse)
+        .filter(|name| !name.is_empty())
+        // Collected because the pieces borrow the replaced text, which ends with this call.
+        .collect::<Vec<_>>()
+        .into_iter()
+}
+
+/// An ISO 639-2/3 code for a language tag such as `en-US`, `fr`, `deu` or `und`.
+pub(crate) fn language_code(tag: &str) -> Option<String> {
+    let primary = tag.trim().split(['-', '_']).next()?.to_ascii_lowercase();
+    match primary.len() {
+        2 => isolang::Language::from_639_1(&primary).map(|language| language.to_639_3().to_owned()),
+        3 if primary == "und" => Some(primary),
+        3 => isolang::Language::from_639_3(&primary).map(|language| language.to_639_3().to_owned()),
+        _ => None,
+    }
+}
+
+/// Whether `isbn` (digits only, `X` allowed as an ISBN-10 check digit) has a valid check digit.
+pub(crate) fn valid_isbn(isbn: &str) -> bool {
+    let bytes = isbn.as_bytes();
+    match bytes.len() {
+        10 => {
+            let mut sum = 0;
+            for (position, &byte) in bytes.iter().enumerate() {
+                let value = match byte {
+                    b'0'..=b'9' => u32::from(byte - b'0'),
+                    b'X' | b'x' if position == 9 => 10,
+                    _ => return false,
+                };
+                // Weights run from 10 down to 1; `position` is at most 9.
+                sum += value * (10 - u32::try_from(position).unwrap_or(0));
+            }
+            sum % 11 == 0
+        }
+        13 => {
+            let mut sum = 0;
+            for (position, &byte) in bytes.iter().enumerate() {
+                if !byte.is_ascii_digit() {
+                    return false;
+                }
+                let weight = if position % 2 == 0 { 1 } else { 3 };
+                sum += u32::from(byte - b'0') * weight;
+            }
+            sum % 10 == 0
+        }
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn isbn_check_digits() {
+        assert!(valid_isbn("9780441013593"));
+        assert!(valid_isbn("0441013597"));
+        assert!(valid_isbn("080442957X"));
+        assert!(!valid_isbn("1234567890"));
+        assert!(!valid_isbn("978044101359"));
+    }
+
+    #[test]
+    fn authors_split_like_calibre() {
+        // Probed with `ebook-meta`: each creator below gave these authors.
+        let split = |text: &str| split_authors(text).collect::<Vec<_>>();
+        assert_eq!(split("Tom and Jerry"), ["Tom", "Jerry"]);
+        assert_eq!(split("A, and B With C"), ["A", "B", "C"]);
+        assert_eq!(split("X && Y"), ["X", "Y"]);
+        assert_eq!(split("P; Q"), ["P; Q"]);
+        assert_eq!(split("Andrew Sandwith"), ["Andrew Sandwith"]);
+        assert_eq!(split("  "), Vec::<String>::new());
+    }
+
+    #[test]
+    fn languages_become_three_letter_codes() {
+        assert_eq!(language_code("en-US").as_deref(), Some("eng"));
+        assert_eq!(language_code("EN").as_deref(), Some("eng"));
+        assert_eq!(language_code("pt_BR").as_deref(), Some("por"));
+        assert_eq!(language_code("deu").as_deref(), Some("deu"));
+        assert_eq!(language_code("und").as_deref(), Some("und"));
+        assert_eq!(language_code("xx-bogus"), None);
+    }
+}

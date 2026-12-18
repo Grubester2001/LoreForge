@@ -94,8 +94,28 @@ All notable changes to LoreForge are recorded here. The format follows
   document directly.
 - Criterion benchmarks for EPUB metadata: reading a package takes about 10 microseconds and
   rewriting the metadata of a 20 MB EPUB about 36 ms.
+- PDF metadata: `pdf::read_metadata` reads the information dictionary and the XMP packet and
+  combines them the way Calibre's `ebook-meta` does (which source wins by modification date,
+  authors split on `&`, "and" and "with", keywords as tags, subject as the first tag, ISBN and
+  DOI found in either source, Calibre's own series, rating and sort fields; verified against
+  Calibre 9.20 with 22 crafted files and real PDFs). Files with cross-reference tables,
+  cross-reference streams, object streams or damaged offsets (rebuilt by scanning) all work, as
+  do files encrypted with an empty user password (RC4, AES-128 and AES-256).
+  `pdf::write_metadata` appends an incremental update with a new information dictionary and XMP
+  packet, so the original bytes and any signatures stay untouched; Calibre reads the result. A
+  failed write truncates the file back to its original length.
+- `ReadContext` (time zone and today's date for reading dates) now lives at the crate root as
+  `loreforge_formats::ReadContext` and is shared by every format.
+- `FormatError::Encrypted` for books whose encryption LoreForge cannot open.
+- Criterion benchmarks for PDF metadata: reading a 20 MB PDF with 2,000 pages takes about
+  0.2 ms and writing an update about 30 ms (most of it flushing the file to disk).
 
 ### Fixed
+
+- EPUB 3 authors now match Calibre: creators with the `aut` role win over creators with no role
+  (roles compared without regard to case), editors count only when marked by a refinement,
+  duplicate creators are listed once, and author names are split on "and" and "with" as well as
+  `&`.
 
 - Local dates and times used the UTC offset instead of the system time zone, because `jiff`
   was built without system time-zone support.

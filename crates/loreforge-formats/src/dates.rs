@@ -1,4 +1,4 @@
-//! Reading `dc:date` values the way Calibre does.
+//! Reading dates the way Calibre does, shared by the formats that store them as text.
 
 use jiff::Timestamp;
 use jiff::civil::{Date, DateTime};
@@ -9,7 +9,7 @@ use jiff::tz::TimeZone;
 ///
 /// A value without an offset is taken in `naive_zone`. As in Calibre, a missing day becomes the
 /// 15th and a missing month the current month (`today`'s).
-pub(super) fn parse_date(text: &str, naive_zone: &TimeZone, today: Date) -> Option<Timestamp> {
+pub(crate) fn parse_date(text: &str, naive_zone: &TimeZone, today: Date) -> Option<Timestamp> {
     let text = text.trim();
     if let Ok(timestamp) = text.parse::<Timestamp>() {
         return Some(timestamp);

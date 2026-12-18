@@ -14,58 +14,14 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use common::{calibre_reads, calibre_tool, files_below};
+
 use loreforge_core::library::model::Rating;
-use loreforge_formats::opf::{ReadContext, read_metadata};
 use loreforge_formats::{BookMetadata, Series, epub};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
-/// A Calibre program next to `calibredb`, e.g. `ebook-meta`.
-fn calibre_tool(name: &str) -> PathBuf {
-    let calibredb = PathBuf::from(
-        std::env::var_os("LOREFORGE_CALIBREDB").expect("LOREFORGE_CALIBREDB points at calibredb"),
-    );
-    let mut tool = calibredb.with_file_name(name);
-    if let Some(extension) = calibredb.extension() {
-        tool.set_extension(extension);
-    }
-    tool
-}
-
-/// What Calibre reads from the book at `path`, placeholders removed.
-fn calibre_reads(path: &Path) -> BookMetadata {
-    let opf_path = path.with_extension("calibre.opf");
-    let output = Command::new(calibre_tool("ebook-meta"))
-        .arg(path)
-        .arg("--to-opf")
-        .arg(&opf_path)
-        .output()
-        .expect("ebook-meta runs");
-    assert!(
-        output.status.success(),
-        "ebook-meta failed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let opf = std::fs::read_to_string(&opf_path).expect("ebook-meta wrote an OPF");
-    // Calibre writes real languages as three-letter codes; a lone `en` is its placeholder.
-    let opf: String = opf
-        .lines()
-        .filter(|line| {
-            let line = line.trim();
-            line != "<dc:language>en</dc:language>"
-                && !line.ends_with("opf:file-as=\"Unknown\">Unknown</dc:creator>")
-        })
-        .map(|line| line.replace(" opf:file-as=\"Unknown\"", "") + "\n")
-        .collect();
-    let mut metadata = read_metadata(&opf, &ReadContext::now()).expect("Calibre's OPF parses");
-    let stem = path
-        .file_stem()
-        .map(|stem| stem.to_string_lossy().into_owned());
-    if metadata.title == stem {
-        metadata.title = None;
-    }
-    metadata
-}
+mod common;
 
 /// Write an EPUB at `path` whose package has `version` and `metadata` as its metadata body.
 fn build_epub(path: &Path, version: &str, metadata: &str) {
@@ -261,6 +217,11 @@ const READ_CASES: &[(&str, &str, &str)] = &[
         "<dc:title>T</dc:title><dc:creator>No Role</dc:creator><dc:creator>No Role</dc:creator><dc:creator>A &amp; No Role</dc:creator>",
     ),
     (
+        "authors_conjunctions",
+        "2.0",
+        "<dc:title>T</dc:title><dc:creator>Tom and Jerry</dc:creator><dc:creator>A, and B With C</dc:creator><dc:creator>X &amp;&amp; Y</dc:creator><dc:creator>P; Q</dc:creator><dc:creator>Andrew Sandwith</dc:creator>",
+    ),
+    (
         "untitled",
         "2.0",
         "<dc:title></dc:title><dc:creator>Someone</dc:creator>",
@@ -352,7 +313,7 @@ fn real_epubs_read_and_rewrite_like_calibre() {
     );
     let folder = tempfile::tempdir().expect("temp dir");
     let mut checked = 0;
-    for (number, original) in epubs_below(&source).into_iter().enumerate() {
+    for (number, original) in files_below(&source, "epub").into_iter().enumerate() {
         let path = folder.path().join(format!("real{number}.epub"));
         std::fs::copy(&original, &path).expect("copy EPUB");
 
@@ -370,25 +331,4 @@ fn real_epubs_read_and_rewrite_like_calibre() {
         checked += 1;
     }
     assert!(checked > 0, "no EPUB files below {}", source.display());
-}
-
-/// Every `.epub` file below `folder`, sorted.
-fn epubs_below(folder: &Path) -> Vec<PathBuf> {
-    let mut found = Vec::new();
-    let mut pending = vec![folder.to_path_buf()];
-    while let Some(current) = pending.pop() {
-        for entry in std::fs::read_dir(&current).expect("list folder") {
-            let path = entry.expect("folder entry").path();
-            if path.is_dir() {
-                pending.push(path);
-            } else if path
-                .extension()
-                .is_some_and(|extension| extension.eq_ignore_ascii_case("epub"))
-            {
-                found.push(path);
-            }
-        }
-    }
-    found.sort();
-    found
 }

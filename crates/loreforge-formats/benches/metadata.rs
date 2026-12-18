@@ -1,8 +1,9 @@
-//! Benchmarks for EPUB metadata.
+//! Benchmarks for EPUB and PDF metadata.
 //!
 //! Measures reading and writing the metadata of a package document typical of a Calibre-made
 //! EPUB 3 (every field set, plus a 300-item manifest), and rewriting the metadata of a 20 MB
-//! EPUB, which copies every other entry without recompressing it.
+//! EPUB, which copies every other entry without recompressing it. For PDF: reading and
+//! writing (an appended update) the metadata of a 20 MB file with 2,000 pages.
 //!
 //! Run with `cargo bench -p loreforge-formats --bench metadata`.
 
@@ -11,10 +12,11 @@ use std::hint::black_box;
 use std::io::Write as _;
 use std::path::Path;
 
-use criterion::{Criterion, criterion_group, criterion_main};
+use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
 use jiff::Timestamp;
-use loreforge_formats::opf::{ReadContext, read_metadata, write_metadata};
-use loreforge_formats::{BookMetadata, epub};
+use loreforge_formats::ReadContext;
+use loreforge_formats::opf::{read_metadata, write_metadata};
+use loreforge_formats::{BookMetadata, epub, pdf};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
@@ -116,5 +118,81 @@ fn opf_benchmarks(criterion: &mut Criterion) {
     });
 }
 
-criterion_group!(benches, opf_benchmarks);
+/// Pages in the benchmark PDF and the size of each page's content stream.
+const PAGE_COUNT: usize = 2_000;
+const PAGE_BYTES: usize = 10_000;
+
+/// A PDF 1.4 file with `PAGE_COUNT` pages, an information dictionary and a classic table.
+fn build_pdf(path: &Path) {
+    let page_count = PAGE_COUNT;
+    let mut objects: Vec<Vec<u8>> = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        Vec::new(),
+        b"<< /Title (Dune) /Author (Frank Herbert) /Producer (bench) >>".to_vec(),
+    ];
+    let mut kids = String::new();
+    let content = vec![b'x'; PAGE_BYTES];
+    for _ in 0..page_count {
+        let page_number = objects.len() + 1;
+        let _ = write!(kids, "{page_number} 0 R ");
+        objects.push(
+            format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents {} 0 R >>",
+                page_number + 1
+            )
+            .into_bytes(),
+        );
+        let mut stream = format!("<< /Length {} >>\nstream\n", content.len()).into_bytes();
+        stream.extend_from_slice(&content);
+        stream.extend_from_slice(b"\nendstream");
+        objects.push(stream);
+    }
+    objects[1] = format!("<< /Type /Pages /Kids [{kids}] /Count {page_count} >>").into_bytes();
+    let mut data = b"%PDF-1.4\n".to_vec();
+    let mut offsets = Vec::with_capacity(objects.len());
+    for (index, body) in objects.iter().enumerate() {
+        offsets.push(data.len());
+        let _ = writeln!(data, "{} 0 obj", index + 1);
+        data.extend_from_slice(body);
+        data.extend_from_slice(b"\nendobj\n");
+    }
+    let xref = data.len();
+    let _ = write!(data, "xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1);
+    for offset in offsets {
+        let _ = writeln!(data, "{offset:010} 00000 n ");
+    }
+    let _ = write!(
+        data,
+        "trailer\n<< /Size {} /Root 1 0 R /Info 3 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+        objects.len() + 1
+    );
+    std::fs::write(path, data).expect("write PDF");
+}
+
+fn pdf_benchmarks(criterion: &mut Criterion) {
+    let folder = tempfile::tempdir().expect("temp dir");
+    let original = folder.path().join("original.pdf");
+    build_pdf(&original);
+    let working = folder.path().join("book.pdf");
+    std::fs::copy(&original, &working).expect("copy PDF");
+    let metadata = pdf::read_metadata(&original).expect("readable PDF");
+    let metadata = BookMetadata {
+        tags: vec!["sf".to_owned(), "classic".to_owned()],
+        ..metadata
+    };
+
+    criterion.bench_function("pdf_read_metadata_20mb", |bench| {
+        bench.iter(|| pdf::read_metadata(black_box(&original)));
+    });
+    criterion.bench_function("pdf_write_metadata_20mb", |bench| {
+        // Each write appends to the file, so every iteration starts from a fresh copy.
+        bench.iter_batched(
+            || std::fs::copy(&original, &working).expect("copy PDF"),
+            |_| pdf::write_metadata(black_box(&working), &metadata),
+            BatchSize::PerIteration,
+        );
+    });
+}
+
+criterion_group!(benches, opf_benchmarks, pdf_benchmarks);
 criterion_main!(benches);
