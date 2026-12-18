@@ -11,7 +11,7 @@ use quick_xml::events::{BytesStart, Event};
 use quick_xml::name::ResolveResult;
 
 use crate::dates::parse_date;
-use crate::values::{collapse, language_code, split_authors, valid_isbn};
+use crate::values::{check_isbn, collapse, language_code, split_authors};
 use crate::xml::{predefined_entity, push_attribute, push_text};
 use crate::{BookMetadata, ReadContext, Series};
 
@@ -404,21 +404,6 @@ fn identifiers(
     found
 }
 
-/// Calibre's `check_isbn`: the digits (and `X`) of `text`, if they form a valid ISBN that is
-/// not one digit repeated.
-pub(crate) fn check_isbn(text: &str) -> Option<String> {
-    let digits: String = text
-        .to_uppercase()
-        .chars()
-        .filter(|c| c.is_ascii_digit() || *c == 'X')
-        .collect();
-    let first = digits.chars().next()?;
-    if digits.chars().all(|c| c == first) {
-        return None;
-    }
-    valid_isbn(&digits).then_some(digits)
-}
-
 /// Calibre's `check_doi`: the first `10.NNNN/...` in `text`.
 pub(crate) fn check_doi(text: &str) -> Option<String> {
     static DOI: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
@@ -779,11 +764,6 @@ mod tests {
 
     #[test]
     fn identifier_checks_follow_calibre() {
-        assert_eq!(
-            check_isbn("978-0-441-01359-3").as_deref(),
-            Some("9780441013593")
-        );
-        assert_eq!(check_isbn("0000000000"), None);
         assert_eq!(
             check_doi("see doi:10.1000/xyz123 here").as_deref(),
             Some("10.1000/xyz123")

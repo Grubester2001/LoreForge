@@ -2,8 +2,8 @@
 //! through `META-INF/container.xml`.
 
 use std::fs::File;
-use std::io::{BufReader, BufWriter, Read, Seek, Write};
-use std::path::{Path, PathBuf};
+use std::io::{BufReader, Read, Seek, Write};
+use std::path::Path;
 
 use jiff::Timestamp;
 use quick_xml::events::Event;
@@ -13,6 +13,7 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 use crate::ReadContext;
 use crate::opf;
+use crate::replace::replace_file;
 use crate::{BookMetadata, FormatError};
 
 /// Where every EPUB names its package document.
@@ -64,37 +65,27 @@ pub fn read_metadata_with(path: &Path, context: &ReadContext) -> Result<BookMeta
 /// As [`read_metadata`], plus [`FormatError::Io`] if the new file cannot be written or moved
 /// into place.
 pub fn write_metadata(path: &Path, metadata: &BookMetadata) -> Result<(), FormatError> {
-    let temporary = temporary_path(path);
-    // The archive is closed at the end of this block, before the rename, which Windows needs.
-    let written = {
-        let mut archive = ZipArchive::new(BufReader::new(File::open(path)?))?;
-        let package = package_path(&mut archive)?;
-        let new_package = opf::write_metadata(
-            &entry_text(&mut archive, &package)?,
-            metadata,
-            Timestamp::now(),
-        )?;
-        copy_with_package(&mut archive, &package, &new_package, &temporary)
-    };
-    if let Err(error) = written {
-        // Best effort: the temporary file may not exist if creating it failed.
-        let _ = std::fs::remove_file(&temporary);
-        return Err(error);
-    }
-    std::fs::rename(&temporary, path).map_err(|error| {
-        let _ = std::fs::remove_file(&temporary);
-        FormatError::Io(error)
+    let mut archive = ZipArchive::new(BufReader::new(File::open(path)?))?;
+    let package = package_path(&mut archive)?;
+    let new_package = opf::write_metadata(
+        &entry_text(&mut archive, &package)?,
+        metadata,
+        Timestamp::now(),
+    )?;
+    // `move` hands the archive to the closure, which closes it before the file is replaced.
+    replace_file(path, move |target| {
+        copy_with_package(&mut archive, &package, &new_package, target)
     })
 }
 
 /// Write a copy of `archive` to `target` with the entry `package` replaced by `content`.
-fn copy_with_package<R: Read + Seek>(
+fn copy_with_package<R: Read + Seek, W: Write + Seek>(
     archive: &mut ZipArchive<R>,
     package: &str,
     content: &str,
-    target: &Path,
+    target: W,
 ) -> Result<(), FormatError> {
-    let mut writer = ZipWriter::new(BufWriter::new(File::create(target)?));
+    let mut writer = ZipWriter::new(target);
     for index in 0..archive.len() {
         let entry = archive.by_index_raw(index)?;
         let is_package = entry.name()? == package;
@@ -107,21 +98,8 @@ fn copy_with_package<R: Read + Seek>(
             writer.raw_copy_file(entry)?;
         }
     }
-    let mut file = writer
-        .finish()?
-        .into_inner()
-        .map_err(|error| FormatError::Io(error.into_error()))?;
-    file.flush()?;
-    file.sync_all()?;
+    writer.finish()?.flush()?;
     Ok(())
-}
-
-/// `book.epub` -> `book.epub.loreforge-tmp`, in the same folder so the final rename stays on
-/// one volume.
-fn temporary_path(path: &Path) -> PathBuf {
-    let mut name = path.file_name().unwrap_or_default().to_os_string();
-    name.push(".loreforge-tmp");
-    path.with_file_name(name)
 }
 
 /// The archive path of the package document, from `META-INF/container.xml`.

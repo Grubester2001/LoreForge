@@ -17,12 +17,14 @@ workspace = true
 [dependencies]
 aes = "0.9.4"
 flate2 = { version = "1.1.11", default-features = false, features = ["zlib-rs"] }
-isolang = "2"
+# English names (lower case) for languages written out, as Calibre accepts them.
+isolang = { version = "2", features = ["lowercase_names"] }
 jiff = "1"
 loreforge-core = { version = "0.1.0", path = "../loreforge-core" }
 md-5 = "0.11.0"
 memchr = "2.8.4"
-quick-xml = "0.42"
+# HTML entities appear in MOBI titles.
+quick-xml = { version = "0.42", features = ["escape-html"] }
 regex = "1"
 sha2 = "0.11.3"
 thiserror = "2"

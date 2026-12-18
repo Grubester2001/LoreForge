@@ -1,9 +1,10 @@
-//! Benchmarks for EPUB and PDF metadata.
+//! Benchmarks for EPUB, PDF and MOBI metadata.
 //!
 //! Measures reading and writing the metadata of a package document typical of a Calibre-made
 //! EPUB 3 (every field set, plus a 300-item manifest), and rewriting the metadata of a 20 MB
 //! EPUB, which copies every other entry without recompressing it. For PDF: reading and
-//! writing (an appended update) the metadata of a 20 MB file with 2,000 pages.
+//! writing (an appended update) the metadata of a 20 MB file with 2,000 pages. For MOBI:
+//! reading and rewriting the metadata of a 20 MB joint MOBI/KF8 book with 5,000 text records.
 //!
 //! Run with `cargo bench -p loreforge-formats --bench metadata`.
 
@@ -16,9 +17,13 @@ use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
 use jiff::Timestamp;
 use loreforge_formats::ReadContext;
 use loreforge_formats::opf::{read_metadata, write_metadata};
-use loreforge_formats::{BookMetadata, epub, pdf};
+use loreforge_formats::{BookMetadata, epub, mobi, pdf};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
+
+// The MOBI builder shared with the tests.
+#[path = "../tests/common/mobi.rs"]
+mod mobi_builder;
 
 /// Chapters in the benchmark EPUB and the size of each.
 const CHAPTER_COUNT: usize = 300;
@@ -194,5 +199,41 @@ fn pdf_benchmarks(criterion: &mut Criterion) {
     });
 }
 
-criterion_group!(benches, opf_benchmarks, pdf_benchmarks);
+fn mobi_benchmarks(criterion: &mut Criterion) {
+    let folder = tempfile::tempdir().expect("temp dir");
+    let path = folder.path().join("book.mobi");
+    let records = |records: &[(u32, &str)]| {
+        records
+            .iter()
+            .map(|&(kind, content)| (kind, content.as_bytes().to_vec()))
+            .collect()
+    };
+    let spec = mobi_builder::MobiSpec {
+        exth: Some(records(&[
+            (100, "Herbert, Frank"),
+            (101, "Ace"),
+            (103, "<p>Spice</p>"),
+            (104, "9780441013593"),
+            (105, "sf; classic"),
+            (106, "1965-08-01T00:00:00+00:00"),
+            (503, "Dune"),
+            (524, "en"),
+        ])),
+        text_records: 5_000,
+        text_size: 4_096,
+        kf8: true,
+        ..mobi_builder::MobiSpec::default()
+    };
+    std::fs::write(&path, mobi_builder::build_mobi(&spec)).expect("write MOBI");
+    let metadata = mobi::read_metadata(&path).expect("readable MOBI");
+
+    criterion.bench_function("mobi_read_metadata_20mb", |bench| {
+        bench.iter(|| mobi::read_metadata(black_box(&path)));
+    });
+    criterion.bench_function("mobi_write_metadata_20mb", |bench| {
+        bench.iter(|| mobi::write_metadata(black_box(&path), &metadata));
+    });
+}
+
+criterion_group!(benches, opf_benchmarks, pdf_benchmarks, mobi_benchmarks);
 criterion_main!(benches);

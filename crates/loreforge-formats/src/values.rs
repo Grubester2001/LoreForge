@@ -30,15 +30,36 @@ pub(crate) fn split_authors(text: &str) -> impl Iterator<Item = String> {
         .into_iter()
 }
 
-/// An ISO 639-2/3 code for a language tag such as `en-US`, `fr`, `deu` or `und`.
+/// An ISO 639-2/3 code for a language tag such as `en-US`, `fr`, `deu` or `und`, or an
+/// English language name such as `French`, as Calibre's `canonicalize_lang` reads it.
 pub(crate) fn language_code(tag: &str) -> Option<String> {
-    let primary = tag.trim().split(['-', '_']).next()?.to_ascii_lowercase();
-    match primary.len() {
-        2 => isolang::Language::from_639_1(&primary).map(|language| language.to_639_3().to_owned()),
-        3 if primary == "und" => Some(primary),
-        3 => isolang::Language::from_639_3(&primary).map(|language| language.to_639_3().to_owned()),
+    let lower = tag.trim().to_lowercase();
+    let primary = lower.split(['-', '_']).next()?.trim();
+    let code = match primary.len() {
+        0 => return None,
+        3 if primary == "und" => return Some(primary.to_owned()),
+        2 => isolang::Language::from_639_1(primary),
+        3 => isolang::Language::from_639_3(primary),
         _ => None,
+    };
+    // Anything else, or a code that does not exist, may be a language's name.
+    code.or_else(|| isolang::Language::from_name_lowercase(primary))
+        .map(|language| language.to_639_3().to_owned())
+}
+
+/// Calibre's `check_isbn`: the digits (and `X`) of `text`, if they form a valid ISBN that is
+/// not one digit repeated.
+pub(crate) fn check_isbn(text: &str) -> Option<String> {
+    let digits: String = text
+        .to_uppercase()
+        .chars()
+        .filter(|c| c.is_ascii_digit() || *c == 'X')
+        .collect();
+    let first = digits.chars().next()?;
+    if digits.chars().all(|c| c == first) {
+        return None;
     }
+    valid_isbn(&digits).then_some(digits)
 }
 
 /// Whether `isbn` (digits only, `X` allowed as an ISBN-10 check digit) has a valid check digit.
@@ -84,6 +105,11 @@ mod tests {
         assert!(valid_isbn("080442957X"));
         assert!(!valid_isbn("1234567890"));
         assert!(!valid_isbn("978044101359"));
+        assert_eq!(
+            check_isbn("978-0-441-01359-3").as_deref(),
+            Some("9780441013593")
+        );
+        assert_eq!(check_isbn("0000000000"), None);
     }
 
     #[test]
@@ -106,5 +132,7 @@ mod tests {
         assert_eq!(language_code("deu").as_deref(), Some("deu"));
         assert_eq!(language_code("und").as_deref(), Some("und"));
         assert_eq!(language_code("xx-bogus"), None);
+        assert_eq!(language_code(" English ").as_deref(), Some("eng"));
+        assert_eq!(language_code("french").as_deref(), Some("fra"));
     }
 }

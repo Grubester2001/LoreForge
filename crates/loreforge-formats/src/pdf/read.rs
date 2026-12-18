@@ -8,8 +8,8 @@ use jiff::Timestamp;
 use super::file::PdfFile;
 use super::object::Object;
 use super::text;
-use super::xmp::{self, XmpFields, check_doi, check_isbn};
-use crate::values::split_authors;
+use super::xmp::{self, XmpFields, check_doi};
+use crate::values::{check_isbn, split_authors};
 use crate::{BookMetadata, FormatError, ReadContext};
 
 /// The information dictionary's text entries Calibre looks at, in the order `pdfinfo` prints

@@ -107,11 +107,22 @@ All notable changes to LoreForge are recorded here. The format follows
 - `ReadContext` (time zone and today's date for reading dates) now lives at the crate root as
   `loreforge_formats::ReadContext` and is shared by every format.
 - `FormatError::Encrypted` for books whose encryption LoreForge cannot open.
+- MOBI, AZW and AZW3 metadata: `mobi::read_metadata` reads the EXTH block the way Calibre's
+  `ebook-meta` does (full title with HTML entities resolved, "Last, First" authors turned
+  around with their author sort, publisher, description, ISBN, subjects, publication date,
+  ASIN as the `mobi-asin` identifier, language from EXTH or the header's Windows language id;
+  verified against Calibre 9.20 with 29 crafted files and MOBI, AZW3 and joint MOBI/KF8 books
+  converted from real EPUBs). `mobi::write_metadata` rebuilds the header record with a new
+  EXTH block and title and copies every other record unchanged; unrelated EXTH records (cover
+  pointers, Kindle settings) are kept, and in joint files the KF8 header is updated too, which
+  Calibre leaves stale. Books with DRM can be read but not changed. Reading takes about
+  30 microseconds and rewriting a 20 MB book about 33 ms.
 - Criterion benchmarks for PDF metadata: reading a 20 MB PDF with 2,000 pages takes about
   0.2 ms and writing an update about 30 ms (most of it flushing the file to disk).
 
 ### Fixed
 
+- Languages written as English names (`English`, `french`) are understood, as Calibre does.
 - EPUB 3 authors now match Calibre: creators with the `aut` role win over creators with no role
   (roles compared without regard to case), editors count only when marked by a refinement,
   duplicate creators are listed once, and author names are split on "and" and "with" as well as

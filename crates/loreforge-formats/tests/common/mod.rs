@@ -4,6 +4,8 @@
 //! every binary.
 #![allow(dead_code)]
 
+pub mod mobi;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -50,9 +52,10 @@ pub fn calibre_reads(path: &Path) -> BookMetadata {
         .map(|line| line.replace(" opf:file-as=\"Unknown\"", "") + "\n")
         .collect();
     let mut metadata = read_metadata(&opf, &ReadContext::now()).expect("Calibre's OPF parses");
+    // Without a title Calibre uses the file name, with underscores as spaces.
     let stem = path
         .file_stem()
-        .map(|stem| stem.to_string_lossy().into_owned());
+        .map(|stem| stem.to_string_lossy().replace('_', " "));
     if metadata.title == stem {
         metadata.title = None;
     }
