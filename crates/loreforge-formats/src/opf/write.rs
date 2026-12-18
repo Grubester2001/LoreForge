@@ -141,8 +141,11 @@ fn is_managed(element: &Element, package: &Package, refines: &Refines<'_>) -> bo
         return is_author_role(creator_role(element, refines));
     }
     if element.is_dc("identifier") {
-        return element.attr("id") != package.unique_id.as_deref()
-            && identifier(element, package.version3).is_some();
+        // The package's own unique identifier stays; one without an id never is it.
+        let is_unique = element
+            .attr("id")
+            .is_some_and(|id| Some(id) == package.unique_id.as_deref());
+        return !is_unique && identifier(element, package.version3).is_some();
     }
     if [
         "title",

@@ -1,4 +1,4 @@
-//! Benchmarks for EPUB, PDF, MOBI, comic (CBZ), FB2 and DOCX metadata.
+//! Benchmarks for EPUB, PDF, MOBI, comic (CBZ), FB2, DOCX, TXT, HTML and TXTZ metadata.
 //!
 //! Measures reading and writing the metadata of a package document typical of a Calibre-made
 //! EPUB 3 (every field set, plus a 300-item manifest), and rewriting the metadata of a 20 MB
@@ -7,7 +7,9 @@
 //! reading and rewriting the metadata of a 20 MB joint MOBI/KF8 book with 5,000 text records.
 //! For CBZ: reading and replacing the `ComicBookInfo` comment of a 20 MB archive of 400 pages.
 //! For FB2: reading and rewriting the description of a 20 MB book with 2,000 sections. For
-//! DOCX: reading and rewriting the properties of a 20 MB document with 200 images.
+//! DOCX: reading and rewriting the properties of a 20 MB document with 200 images. For TXT and
+//! HTML: reading the header of a 20 MB book (Calibre reads only its start). For TXTZ: reading
+//! and rewriting the package document of an archive holding 20 MB of text.
 //!
 //! Run with `cargo bench -p loreforge-formats --bench metadata`.
 
@@ -20,7 +22,7 @@ use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
 use jiff::Timestamp;
 use loreforge_formats::ReadContext;
 use loreforge_formats::opf::{read_metadata, write_metadata};
-use loreforge_formats::{BookMetadata, comic, docx, epub, fb2, mobi, pdf};
+use loreforge_formats::{BookMetadata, comic, docx, epub, extz, fb2, html, mobi, pdf, txt};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
@@ -382,6 +384,54 @@ fn docx_benchmarks(criterion: &mut Criterion) {
     });
 }
 
+fn text_benchmarks(criterion: &mut Criterion) {
+    let folder = tempfile::tempdir().expect("temp dir");
+    let paragraph = "The spice must flow, and the sand remembers every footstep.\n\n";
+    let body = paragraph.repeat(20_000_000 / paragraph.len());
+
+    let text_path = folder.path().join("book.txt");
+    std::fs::write(&text_path, format!("Dune\n\n\nFrank Herbert\n{body}")).expect("write TXT");
+    criterion.bench_function("txt_read_metadata_20mb", |bench| {
+        bench.iter(|| txt::read_metadata(black_box(&text_path)));
+    });
+
+    let html_path = folder.path().join("book.html");
+    let mut page = String::with_capacity(body.len() * 2);
+    page.push_str(
+        r#"<!DOCTYPE html><html><head><title>Dune</title><meta name="author" content="Frank Herbert">
+<meta name="dc.language" content="en"><meta name="subject" content="sf, classic">
+<!-- SERIES="Dune [1]" RATING="8" --><style>p { margin: 0 }</style></head><body>"#,
+    );
+    for line in body.lines().filter(|line| !line.is_empty()) {
+        page.push_str("<p>");
+        page.push_str(line);
+        page.push_str("</p>\n");
+    }
+    page.push_str("</body></html>");
+    std::fs::write(&html_path, page).expect("write HTML");
+    criterion.bench_function("html_read_metadata_20mb", |bench| {
+        bench.iter(|| html::read_metadata(black_box(&html_path)));
+    });
+
+    let archive_path = folder.path().join("book.txtz");
+    let mut writer = ZipWriter::new(std::fs::File::create(&archive_path).expect("create TXTZ"));
+    let stored = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+    writer.start_file("index.txt", stored).expect("text");
+    writer.write_all(body.as_bytes()).expect("text data");
+    writer.start_file("metadata.opf", stored).expect("package");
+    writer
+        .write_all(package().as_bytes())
+        .expect("package data");
+    writer.finish().expect("finish TXTZ");
+    let metadata = extz::read_metadata(&archive_path).expect("readable TXTZ");
+    criterion.bench_function("txtz_read_metadata_20mb", |bench| {
+        bench.iter(|| extz::read_metadata(black_box(&archive_path)));
+    });
+    criterion.bench_function("txtz_write_metadata_20mb", |bench| {
+        bench.iter(|| extz::write_metadata(black_box(&archive_path), &metadata));
+    });
+}
+
 criterion_group!(
     benches,
     opf_benchmarks,
@@ -389,6 +439,7 @@ criterion_group!(
     mobi_benchmarks,
     comic_benchmarks,
     fb2_benchmarks,
-    docx_benchmarks
+    docx_benchmarks,
+    text_benchmarks
 );
 criterion_main!(benches);

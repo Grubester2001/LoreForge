@@ -1,5 +1,12 @@
 //! A flat view of an OPF package document: the `<metadata>` children with their byte ranges, so
 //! the writer can keep untouched elements exactly as they were.
+//!
+//! Besides OPF 2 and 3 packages, the legacy OPF 1 layout Calibre writes into TXTZ and HTMLZ
+//! archives is understood: a root `<metadata>` with the Dublin Core inside `<dc-metadata>`,
+//! capitalised names such as `dc:Title`, and no OPF namespace. As Calibre does, the first
+//! child whose name contains `metadata` then stands for `<metadata>`, unnamespaced elements are
+//! OPF elements, Dublin Core names other than `language` and `identifier` are matched in any
+//! case, and `role`, `file-as`, `scheme` and `event` count without the `opf:` prefix.
 
 use std::collections::HashSet;
 use std::ops::Range;
@@ -154,7 +161,16 @@ struct Parser {
     children: Vec<Element>,
     /// The child being read and the depth it opened at.
     current: Option<Element>,
+    /// Whether the document is in the legacy OPF 1 layout (its root is not an OPF `<package>`).
+    legacy: bool,
 }
+
+/// Attributes that a legacy (OPF 1) document writes without the `opf:` prefix.
+const LEGACY_OPF_ATTRIBUTES: [&str; 4] = ["role", "file-as", "scheme", "event"];
+
+/// Dublin Core names Calibre matches exactly even in a legacy document: `dc:Language` and
+/// `dc:Identifier` are not read.
+const EXACT_DC_NAMES: [&str; 2] = ["language", "identifier"];
 
 /// Depth of `<package>`, `<metadata>` and the metadata children (open elements above them).
 const PACKAGE_DEPTH: usize = 0;
@@ -233,9 +249,7 @@ impl Parser {
             format: "OPF package",
             reason,
         };
-        let opening_tag = self
-            .opening_tag
-            .ok_or_else(|| invalid("no <package> element"))?;
+        let opening_tag = self.opening_tag.ok_or_else(|| invalid("no root element"))?;
         let metadata_tag = self
             .metadata_tag
             .ok_or_else(|| invalid("no <metadata> element"))?;
@@ -272,9 +286,8 @@ impl Parser {
         let wanted = *in_metadata
             || depth == PACKAGE_DEPTH
             || (depth == METADATA_DEPTH
-                && space == Space::Opf
                 && self.metadata_tag.is_none()
-                && tag.local_name().as_ref() == "metadata");
+                && self.is_metadata(space, tag.local_name().as_ref()));
         if !wanted {
             // The manifest, spine and the rest only matter for their ids: skip decoding every
             // other attribute, which is most of the work in a large package.
@@ -294,7 +307,8 @@ impl Parser {
             self.ids.insert(id.value.clone());
         }
         let local = tag.local_name().as_ref().to_owned();
-        if depth == PACKAGE_DEPTH && space == Space::Opf && local == "package" {
+        if depth == PACKAGE_DEPTH && self.opening_tag.is_none() {
+            self.legacy = !(space == Space::Opf && local == "package");
             self.opening_tag = Some(span);
             for attribute in &attributes {
                 match (attribute.space, attribute.local.as_str()) {
@@ -308,9 +322,8 @@ impl Parser {
             }
             self.note_prefixes(tag);
         } else if depth == METADATA_DEPTH
-            && space == Space::Opf
-            && local == "metadata"
             && self.metadata_tag.is_none()
+            && self.is_metadata(space, &local)
         {
             self.metadata_tag = Some(span);
             let name = tag.name().as_ref().to_owned();
@@ -320,13 +333,16 @@ impl Parser {
             self.note_prefixes(tag);
             *in_metadata = !empty;
         } else if *in_metadata && depth == CHILD_DEPTH {
-            let element = Element {
+            let mut element = Element {
                 space,
                 local,
                 attributes,
                 text: String::new(),
                 span,
             };
+            if self.legacy {
+                normalize_legacy(&mut element);
+            }
             if empty {
                 self.children.push(element);
             } else {
@@ -334,6 +350,17 @@ impl Parser {
             }
         }
         Ok(())
+    }
+
+    /// Whether an element below the root is the metadata element: OPF `<metadata>`, or in a
+    /// legacy document any element whose name contains `metadata` (in any case), as Calibre
+    /// finds it.
+    fn is_metadata(&self, space: Space, local: &str) -> bool {
+        if self.legacy {
+            local.to_ascii_lowercase().contains("metadata")
+        } else {
+            space == Space::Opf && local == "metadata"
+        }
     }
 
     /// Remember the prefixes a start tag declares for Dublin Core and OPF.
@@ -349,6 +376,29 @@ impl Parser {
                 OPF_NS => self.opf_prefix = Some(prefix),
                 _ => {}
             }
+        }
+    }
+}
+
+/// Give a child of a legacy document the names an OPF 2 package would use: unnamespaced
+/// elements become OPF elements (such as `<meta>`), Dublin Core names go to lower case (except
+/// [`EXACT_DC_NAMES`]), and the OPF attributes written without a prefix get the OPF namespace.
+fn normalize_legacy(element: &mut Element) {
+    match element.space {
+        Space::None => element.space = Space::Opf,
+        Space::Dc => {
+            let lower = element.local.to_ascii_lowercase();
+            if !EXACT_DC_NAMES.contains(&lower.as_str()) {
+                element.local = lower;
+            }
+        }
+        Space::Opf | Space::Other => {}
+    }
+    for attribute in &mut element.attributes {
+        if attribute.space == Space::None
+            && LEGACY_OPF_ATTRIBUTES.contains(&attribute.local.as_str())
+        {
+            attribute.space = Space::Opf;
         }
     }
 }
@@ -422,6 +472,46 @@ fn xml_error(error: impl std::fmt::Display) -> FormatError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_documents_read_like_packages() -> Result<(), FormatError> {
+        let text = r#"<?xml version='1.0' encoding='utf-8'?>
+<metadata>
+  <dc-metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:Title>48 Laws</dc:Title>
+    <dc:Creator file-as="Greene, Robert" role="aut" id="a">Robert Greene</dc:Creator>
+    <meta name="calibre:series" content="S"/>
+    <dc:Language>fr</dc:Language>
+  </dc-metadata>
+  <x-metadata><meta name="cover" content="cover"/></x-metadata>
+  <text-formatting>plain</text-formatting>
+</metadata>"#;
+
+        let package = parse(text, Scope::Whole)?;
+
+        assert!(!package.version3);
+        assert_eq!(package.dc_prefix.as_deref(), Some("dc"));
+        assert_eq!(package.children.len(), 4);
+        assert!(package.children[0].is_dc("title"));
+        // Calibre does not read a capitalised language.
+        assert!(!package.children[3].is_dc("language"));
+        let creator = &package.children[1];
+        assert!(creator.is_dc("creator"));
+        assert_eq!(
+            (creator.opf_attr("role"), creator.opf_attr("file-as")),
+            (Some("aut"), Some("Greene, Robert"))
+        );
+        assert_eq!(creator.attr("id"), Some("a"));
+        assert_eq!(
+            package.children[2].meta_entry(),
+            Some(("calibre:series", "S"))
+        );
+        assert_eq!(
+            &text[package.metadata_close.clone().unwrap_or_default()],
+            "</dc-metadata>"
+        );
+        Ok(())
+    }
 
     #[test]
     fn finds_metadata_children_with_spans_and_namespaces() -> Result<(), FormatError> {

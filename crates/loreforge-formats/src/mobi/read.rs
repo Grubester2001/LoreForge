@@ -7,6 +7,7 @@ use regex::Regex;
 use super::book::{ExthRecord, Header};
 use super::text::{self, Codec, locale_language, remove_controls, remove_noncharacters};
 use crate::dates::parse_date;
+use crate::entities::replace_entities;
 use crate::values::{check_isbn, collapse, language_code};
 use crate::{BookMetadata, ReadContext};
 
@@ -60,7 +61,7 @@ pub(crate) fn read(header: &Header<'_>, context: &ReadContext) -> BookMetadata {
         .map(|mut title| {
             remove_controls(&mut title);
             remove_noncharacters(&mut title);
-            collapse(&text::replace_entities(&title))
+            collapse(&replace_entities(&title))
         })
         .filter(|title| !title.is_empty());
     metadata.author_sort = metadata.author_sort.as_deref().map(collapse);

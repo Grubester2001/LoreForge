@@ -285,3 +285,50 @@ fn writing_keeps_unrelated_elements_and_refinements() {
         expected
     );
 }
+
+#[test]
+fn legacy_documents_are_read_and_rewritten() {
+    // The OPF 1 layout Calibre puts in TXTZ and HTMLZ archives; it reads neither the
+    // capitalised language nor the capitalised identifier.
+    let opf = r#"<?xml version='1.0' encoding='utf-8'?>
+<metadata>
+  <dc-metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:Language>spa</dc:Language>
+    <dc:Title>48 Laws</dc:Title>
+    <dc:Creator file-as="Greene, Robert" role="aut">Robert Greene</dc:Creator>
+    <dc:Identifier scheme="ISBN">0140280197</dc:Identifier>
+    <dc:identifier scheme="GOODREADS">5</dc:identifier>
+  </dc-metadata>
+  <text-formatting>plain</text-formatting>
+</metadata>"#;
+    let read = read_metadata(opf, &context()).expect("valid legacy document");
+    assert_eq!(read.title.as_deref(), Some("48 Laws"));
+    assert_eq!(read.authors, ["Robert Greene"]);
+    assert_eq!(read.author_sort.as_deref(), Some("Greene, Robert"));
+    assert_eq!(read.languages, Vec::<String>::new());
+    assert_eq!(
+        read.identifiers,
+        [("goodreads".to_owned(), "5".to_owned())].into()
+    );
+    let metadata = BookMetadata {
+        title: Some("New".to_owned()),
+        series: Some(Series {
+            name: "S".to_owned(),
+            index: 2.0,
+        }),
+        identifiers: [("isbn".to_owned(), "9780441013593".to_owned())].into(),
+        ..BookMetadata::default()
+    };
+
+    let written = write_metadata(opf, &metadata, utc("2026-12-17T12:00:00Z")).expect("valid");
+
+    assert!(written.contains("<text-formatting>plain</text-formatting>"));
+    assert!(
+        !written.contains("GOODREADS"),
+        "an identifier without an id is replaced"
+    );
+    assert_eq!(
+        read_metadata(&written, &context()).expect("valid"),
+        metadata
+    );
+}

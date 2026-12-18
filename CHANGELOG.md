@@ -143,11 +143,30 @@ All notable changes to LoreForge are recorded here. The format follows
   `docx::write_metadata` replaces those properties, keeps every other one, and creates missing
   property parts with their relationships and content types. Reading a 20 MB document takes
   about 75 microseconds and rewriting it about 30 ms.
+- TXT and HTML metadata: `txt::read_metadata` reads the title and authors header Calibre
+  recognises at the start of a plain text book (a title line, two blank lines and the
+  authors), and `html::read_metadata` reads `<meta>` tags, `<title>` and Calibre's
+  `<!-- TITLE="..." -->` comments with Calibre's precedence, series `[n]` suffixes, identifier
+  schemes, and encoding detection (byte-order mark, XML, `<meta charset>` and `http-equiv`
+  declarations, else UTF-8 or Windows-1252), tokenizing the page as a browser would so script
+  text is not read as markup. Like Calibre, LoreForge writes no metadata into plain TXT and HTML
+  files. Reading takes about 30 microseconds for TXT and 1 ms for HTML, whatever the book's
+  size, as only the start is read.
+- TXTZ and HTMLZ metadata: `extz::read_metadata` and `extz::write_metadata` read and rewrite the
+  archive's OPF document, copying every other entry unchanged (verified against Calibre 9.20
+  with crafted files and TXT, TXTZ, HTMLZ and HTML files converted from real EPUBs). Reading a
+  20 MB archive takes about 45 microseconds and rewriting it about 40 ms.
+- OPF documents in the legacy OPF 1 layout Calibre writes into TXTZ and HTMLZ archives (a root
+  `<metadata>`, `<dc-metadata>`, capitalised names and unprefixed `role` and `scheme`) are read
+  and written, matching Calibre's lenient reading of them.
 - `FormatError::Unsupported` for format features LoreForge cannot handle.
 - Criterion benchmarks for PDF metadata: reading a 20 MB PDF with 2,000 pages takes about
   0.2 ms and writing an update about 30 ms (most of it flushing the file to disk).
 
 ### Fixed
+
+- Writing OPF metadata into a package without a `unique-identifier` now replaces identifiers
+  that have no `id`; they were kept as if they were the package's unique identifier.
 
 - The Calibre comparison tests now tell a real English language from Calibre's placeholder by
   the summary `ebook-meta` prints, and accept file names with underscores as Calibre's stand-in
