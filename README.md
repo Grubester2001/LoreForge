@@ -14,7 +14,9 @@ files, and reads CBR comics and the metadata Calibre finds in plain TXT and HTML
 extracts the cover image of EPUB, MOBI, AZW3, CBZ, FB2, DOCX, TXTZ and HTMLZ books, choosing the
 same picture Calibre does, draws covers for books without one, and keeps a folder of cover
 thumbnails, made in parallel. `loreforge-sources` downloads metadata and covers from Google
-Books and Open Library, ranking and merging the matches the way Calibre does. The desktop app does not show a library yet. The roadmap and checklist live in the shared LoreForge Roadmap & Checklist document.
+Books and Open Library, ranking and merging the matches the way Calibre does. Books can be
+edited in bulk, and metadata can be read from file names with Calibre-style patterns when
+books are added. The desktop app does not show a library yet. The roadmap and checklist live in the shared LoreForge Roadmap & Checklist document.
 
 ## Platforms
 
@@ -68,8 +70,10 @@ cargo bench --workspace
 cargo doc --workspace --no-deps --open
 ```
 
-Round-trip tests against a real Calibre installation are skipped by default. To run them, point
-`LOREFORGE_CALIBREDB` at `calibredb`:
+Round-trip tests against a real Calibre installation are skipped by default. Among other things
+they compare adding books by file name pattern with `calibredb add`, and bulk edits with the
+same edits made through Calibre's own database calls (run by `calibre-debug`, found next to
+`calibredb`). To run them, point `LOREFORGE_CALIBREDB` at `calibredb`:
 
 ```sh
 LOREFORGE_CALIBREDB="C:/Program Files/Calibre2/calibredb.exe" \

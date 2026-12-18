@@ -263,7 +263,7 @@ fn record(entry: &Element, details: &Element, known_id: Option<&str>) -> Option<
         publisher: dublin_core(details, "publisher").next(),
         published: dublin_core(details, "date")
             .next()
-            .and_then(|date| loreforge_formats::dates::parse_date(&date, &TimeZone::UTC, today)),
+            .and_then(|date| loreforge_core::dates::parse_date(&date, &TimeZone::UTC, today)),
         comments: dublin_core(details, "description")
             .next()
             .map(|description| paragraphs_from_run_on_sentences(&description)),

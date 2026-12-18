@@ -1,35 +1,7 @@
 //! Rules for individual metadata values that Calibre applies the same way in every format.
 
-use std::sync::LazyLock;
-
 use loreforge_core::library::model::Rating;
-use regex::Regex;
-
-/// `and` or `with` between two names, as Calibre's `string_to_authors` reads it.
-static AUTHOR_CONJUNCTION: LazyLock<Regex> = LazyLock::new(|| {
-    // A literal pattern known to compile; `LazyLock` builds it once on first use.
-    Regex::new(r"(?i),?\s+(?:and|with)\s+").expect("valid regular expression")
-});
-
-/// Whitespace runs collapsed to single spaces, ends trimmed.
-pub(crate) fn collapse(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
-/// The names in an author field: split on `&` and on `and` / `with` between words (with an
-/// optional comma before), whitespace collapsed, empty names dropped.
-///
-/// `"Tom and Jerry"` is two authors, as is `"A, with B"`; `"Andrew Sandwith"` is one.
-pub(crate) fn split_authors(text: &str) -> impl Iterator<Item = String> {
-    AUTHOR_CONJUNCTION
-        .replace_all(text, "&")
-        .split('&')
-        .map(collapse)
-        .filter(|name| !name.is_empty())
-        // Collected because the pieces borrow the replaced text, which ends with this call.
-        .collect::<Vec<_>>()
-        .into_iter()
-}
+pub(crate) use loreforge_core::text::{collapse, split_authors};
 
 /// An ISO 639-2/3 code for a language tag such as `en-US`, `fr`, `deu` or `und`, or an
 /// English language name such as `French`, as Calibre's `canonicalize_lang` reads it.
@@ -136,7 +108,7 @@ mod tests {
     #[test]
     fn authors_split_like_calibre() {
         // Probed with `ebook-meta`: each creator below gave these authors.
-        let split = |text: &str| split_authors(text).collect::<Vec<_>>();
+        let split = split_authors;
         assert_eq!(split("Tom and Jerry"), ["Tom", "Jerry"]);
         assert_eq!(split("A, and B With C"), ["A", "B", "C"]);
         assert_eq!(split("X && Y"), ["X", "Y"]);

@@ -4,13 +4,13 @@ use std::path::PathBuf;
 
 use super::add::{AddOutcome, Duplicates};
 use super::{CalibreLibrary, LibraryError};
-use crate::library::import::{NewBook, group_files};
+use crate::library::import::{FileNamePattern, NewBook, group_files};
 
 /// One book [`CalibreLibrary::auto_add`] tried to add, with what happened to it.
 pub type AutoAdded = (NewBook, Result<AddOutcome, LibraryError>);
 
 /// How [`CalibreLibrary::auto_add`] treats the files it is given.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct AutoAddOptions {
     /// Whether books matching one already in the library are skipped or added anyway.
     pub duplicates: Duplicates,
@@ -18,6 +18,8 @@ pub struct AutoAddOptions {
     /// folder as Calibre's automatic adding does. Skipped duplicates and files that could not
     /// be added always stay where they are.
     pub remove_added: bool,
+    /// How to read metadata from file names.
+    pub pattern: FileNamePattern,
 }
 
 impl CalibreLibrary {
@@ -30,7 +32,8 @@ impl CalibreLibrary {
     ///
     /// * `files` - Finished files, e.g. a batch from
     ///   [`FolderWatcher::batches`](crate::library::watch::FolderWatcher::batches).
-    /// * `options` - Duplicate handling and whether to remove the originals.
+    /// * `options` - Duplicate handling, whether to remove the originals, and the file name
+    ///   pattern.
     ///
     /// # Returns
     ///
@@ -50,7 +53,7 @@ impl CalibreLibrary {
     /// let mut library = CalibreLibrary::open("C:/Books/Calibre Library", OpenMode::ReadWrite)?;
     /// let watcher = FolderWatcher::start("C:/Books/Inbox".as_ref(), DEFAULT_SETTLE)?;
     /// for batch in watcher.batches() {
-    ///     for (book, outcome) in library.auto_add(&batch, AutoAddOptions::default())? {
+    ///     for (book, outcome) in library.auto_add(&batch, &AutoAddOptions::default())? {
     ///         println!("{}: {outcome:?}", book.title);
     ///     }
     /// }
@@ -59,10 +62,10 @@ impl CalibreLibrary {
     pub fn auto_add(
         &mut self,
         files: &[PathBuf],
-        options: AutoAddOptions,
+        options: &AutoAddOptions,
     ) -> Result<Vec<AutoAdded>, LibraryError> {
         // `iter().cloned()` copies the paths, because grouping takes ownership of them.
-        let books = group_files(files.iter().cloned());
+        let books = group_files(files.iter().cloned(), &options.pattern);
         let outcomes = self.add_books(&books, options.duplicates)?;
         let results: Vec<_> = books.into_iter().zip(outcomes).collect();
         if options.remove_added {
@@ -109,7 +112,7 @@ mod tests {
 
         let results = library.auto_add(
             &batch,
-            AutoAddOptions {
+            &AutoAddOptions {
                 remove_added: true,
                 ..AutoAddOptions::default()
             },
@@ -141,9 +144,9 @@ mod tests {
 
         library.auto_add(
             &inbox(&["Dune - Frank Herbert.epub"]),
-            AutoAddOptions::default(),
+            &AutoAddOptions::default(),
         )?;
-        let second = library.auto_add(&inbox(&["again.epub"]), remove)?;
+        let second = library.auto_add(&inbox(&["again.epub"]), &remove)?;
 
         assert!(matches!(second[0].1, Ok(AddOutcome::Duplicate { .. })));
         assert!(

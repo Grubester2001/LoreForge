@@ -98,7 +98,7 @@ impl CalibreLibrary {
             },
         }
         transaction.commit()?;
-        self.backup_after_change(book);
+        self.backup_after_change(&[book]);
         Ok(())
     }
 }

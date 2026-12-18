@@ -23,10 +23,10 @@ use encoding_rs::{Encoding, UTF_8, WINDOWS_1252};
 use html5gum::{DefaultEmitter, Token, Tokenizer};
 use regex::Regex;
 
-use crate::dates::parse_date;
 use crate::entities::replace_entities;
 use crate::values::{calibre_rating, collapse, language_code, split_authors};
 use crate::{BookMetadata, FormatError, ReadContext, Series};
+use loreforge_core::dates::parse_date;
 
 /// How many characters Calibre reads.
 const MAX_CHARS: usize = 150_000;

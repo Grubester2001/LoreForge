@@ -10,10 +10,10 @@ use quick_xml::NsReader;
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::name::ResolveResult;
 
-use crate::dates::parse_date;
 use crate::values::{check_isbn, collapse, language_code, split_authors};
 use crate::xml::{predefined_entity, push_attribute, push_text};
 use crate::{BookMetadata, ReadContext, Series};
+use loreforge_core::dates::parse_date;
 
 const RDF: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
 const DC: &str = "http://purl.org/dc/elements/1.1/";

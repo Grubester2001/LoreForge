@@ -37,35 +37,35 @@ pub(super) struct LinkSpec<'names> {
     pub(super) ordered: bool,
 }
 
-const TAGS: LinkSpec<'static> = LinkSpec {
+pub(super) const TAGS: LinkSpec<'static> = LinkSpec {
     link_table: "books_tags_link",
     link_column: "tag",
     value_table: "tags",
     value_column: "name",
     ordered: false,
 };
-const SERIES: LinkSpec<'static> = LinkSpec {
+pub(super) const SERIES: LinkSpec<'static> = LinkSpec {
     link_table: "books_series_link",
     link_column: "series",
     value_table: "series",
     value_column: "name",
     ordered: false,
 };
-const PUBLISHERS: LinkSpec<'static> = LinkSpec {
+pub(super) const PUBLISHERS: LinkSpec<'static> = LinkSpec {
     link_table: "books_publishers_link",
     link_column: "publisher",
     value_table: "publishers",
     value_column: "name",
     ordered: false,
 };
-const RATINGS: LinkSpec<'static> = LinkSpec {
+pub(super) const RATINGS: LinkSpec<'static> = LinkSpec {
     link_table: "books_ratings_link",
     link_column: "rating",
     value_table: "ratings",
     value_column: "rating",
     ordered: false,
 };
-const LANGUAGES: LinkSpec<'static> = LinkSpec {
+pub(super) const LANGUAGES: LinkSpec<'static> = LinkSpec {
     link_table: "books_languages_link",
     link_column: "lang_code",
     value_table: "languages",
@@ -74,7 +74,7 @@ const LANGUAGES: LinkSpec<'static> = LinkSpec {
 };
 
 impl CalibreLibrary {
-    /// Change a book's title. The title sort is updated by the library's own trigger.
+    /// Change a book's title and its title sort.
     ///
     /// # Arguments
     ///
@@ -87,13 +87,8 @@ impl CalibreLibrary {
     /// Returns [`LibraryError::ReadOnly`], [`LibraryError::BookNotFound`], or
     /// [`LibraryError::Database`].
     pub fn set_title(&mut self, book: BookId, title: &str) -> Result<(), LibraryError> {
-        let title = non_empty_or_unknown(title.trim());
         self.change_book(book, Folders::Relocate, |transaction| {
-            transaction.execute(
-                "UPDATE books SET title = ?1 WHERE id = ?2",
-                params![title, book],
-            )?;
-            Ok(())
+            write_title(transaction, book, title)
         })
     }
 
@@ -173,11 +168,7 @@ impl CalibreLibrary {
     /// [`LibraryError::Database`].
     pub fn set_series_index(&mut self, book: BookId, index: f64) -> Result<(), LibraryError> {
         self.change_book(book, Folders::Keep, |transaction| {
-            transaction.execute(
-                "UPDATE books SET series_index = ?1 WHERE id = ?2",
-                params![index, book],
-            )?;
-            Ok(())
+            write_series_index(transaction, book, index)
         })
     }
 
@@ -216,11 +207,8 @@ impl CalibreLibrary {
     /// Returns [`LibraryError::ReadOnly`], [`LibraryError::BookNotFound`], or
     /// [`LibraryError::Database`].
     pub fn set_rating(&mut self, book: BookId, rating: Option<Rating>) -> Result<(), LibraryError> {
-        let half_stars = rating
-            .map(Rating::half_stars)
-            .filter(|&half_stars| half_stars > 0);
         self.change_book(book, Folders::Keep, |transaction| {
-            replace_links(transaction, book, RATINGS, half_stars.as_slice())
+            write_rating(transaction, book, rating)
         })
     }
 
@@ -237,14 +225,8 @@ impl CalibreLibrary {
     /// Returns [`LibraryError::ReadOnly`], [`LibraryError::BookNotFound`], or
     /// [`LibraryError::Database`].
     pub fn set_languages(&mut self, book: BookId, codes: &[&str]) -> Result<(), LibraryError> {
-        let mut lowered: Vec<String> = Vec::with_capacity(codes.len());
-        for code in codes.iter().map(|code| code.trim().to_ascii_lowercase()) {
-            if !code.is_empty() && !lowered.contains(&code) {
-                lowered.push(code);
-            }
-        }
         self.change_book(book, Folders::Keep, |transaction| {
-            replace_links(transaction, book, LANGUAGES, &lowered)
+            write_languages(transaction, book, codes)
         })
     }
 
@@ -269,21 +251,7 @@ impl CalibreLibrary {
         self.change_book(book, Folders::Keep, |transaction| {
             transaction.execute("DELETE FROM identifiers WHERE book = ?1", [book])?;
             for (scheme, value) in identifiers {
-                let scheme: String = scheme
-                    .trim()
-                    .chars()
-                    .filter(|character| !matches!(character, ':' | ','))
-                    .flat_map(char::to_lowercase)
-                    .collect();
-                let value = value.trim();
-                if scheme.is_empty() || value.is_empty() {
-                    continue;
-                }
-                transaction
-                    .prepare_cached(
-                        "INSERT OR REPLACE INTO identifiers(book, type, val) VALUES (?1, ?2, ?3)",
-                    )?
-                    .execute(params![book, scheme, value])?;
+                write_identifier(transaction, book, scheme, value)?;
             }
             Ok(())
         })
@@ -305,17 +273,8 @@ impl CalibreLibrary {
         book: BookId,
         comments: Option<&str>,
     ) -> Result<(), LibraryError> {
-        let comments = comments.filter(|text| !text.trim().is_empty());
         self.change_book(book, Folders::Keep, |transaction| {
-            match comments {
-                Some(text) => transaction.execute(
-                    "INSERT INTO comments(book, text) VALUES (?1, ?2) \
-                     ON CONFLICT(book) DO UPDATE SET text = excluded.text",
-                    params![book, text],
-                )?,
-                None => transaction.execute("DELETE FROM comments WHERE book = ?1", [book])?,
-            };
-            Ok(())
+            write_comments(transaction, book, comments)
         })
     }
 
@@ -335,13 +294,8 @@ impl CalibreLibrary {
         book: BookId,
         published: Option<Timestamp>,
     ) -> Result<(), LibraryError> {
-        let text = published.map_or_else(|| UNDEFINED_DATE_TEXT.to_owned(), format_timestamp);
         self.change_book(book, Folders::Keep, |transaction| {
-            transaction.execute(
-                "UPDATE books SET pubdate = ?1 WHERE id = ?2",
-                params![text, book],
-            )?;
-            Ok(())
+            write_published(transaction, book, published)
         })
     }
 
@@ -386,7 +340,7 @@ impl CalibreLibrary {
                 return Err(error.into());
             }
         }
-        self.backup_after_change(book);
+        self.backup_after_change(&[book]);
         Ok(())
     }
 }
@@ -442,6 +396,121 @@ pub(super) fn link_authors(
         "author",
         &previous,
     )
+}
+
+/// Set `book`'s title (trimmed, and "Unknown" when empty, as in Calibre) and its title sort.
+///
+/// The sort is set here, as Calibre sets it, because the library's own trigger compares titles
+/// ignoring case and so misses a change of case.
+pub(super) fn write_title(
+    transaction: &Transaction<'_>,
+    book: BookId,
+    title: &str,
+) -> rusqlite::Result<()> {
+    transaction
+        .prepare_cached("UPDATE books SET title = ?1, sort = title_sort(?1) WHERE id = ?2")?
+        .execute(params![non_empty_or_unknown(title.trim()), book])?;
+    Ok(())
+}
+
+/// Set `book`'s position in its series.
+pub(super) fn write_series_index(
+    transaction: &Transaction<'_>,
+    book: BookId,
+    index: f64,
+) -> rusqlite::Result<()> {
+    transaction
+        .prepare_cached("UPDATE books SET series_index = ?1 WHERE id = ?2")?
+        .execute(params![index, book])?;
+    Ok(())
+}
+
+/// Set or clear `book`'s rating; zero half-stars clears it, as in Calibre.
+pub(super) fn write_rating(
+    transaction: &Transaction<'_>,
+    book: BookId,
+    rating: Option<Rating>,
+) -> rusqlite::Result<()> {
+    let half_stars = rating
+        .map(Rating::half_stars)
+        .filter(|&half_stars| half_stars > 0);
+    replace_links(transaction, book, RATINGS, half_stars.as_slice())
+}
+
+/// Replace `book`'s languages with `codes`, trimmed and lower-cased, blanks and repeats
+/// skipped.
+pub(super) fn write_languages<S: AsRef<str>>(
+    transaction: &Transaction<'_>,
+    book: BookId,
+    codes: &[S],
+) -> rusqlite::Result<()> {
+    let mut lowered: Vec<String> = Vec::with_capacity(codes.len());
+    for code in codes
+        .iter()
+        .map(|code| code.as_ref().trim().to_ascii_lowercase())
+    {
+        if !code.is_empty() && !lowered.contains(&code) {
+            lowered.push(code);
+        }
+    }
+    replace_links(transaction, book, LANGUAGES, &lowered)
+}
+
+/// Add or replace one of `book`'s identifiers. The scheme is lower-cased with `:` and `,`
+/// removed, as Calibre requires; a blank scheme or value is skipped.
+pub(super) fn write_identifier(
+    transaction: &Transaction<'_>,
+    book: BookId,
+    scheme: &str,
+    value: &str,
+) -> rusqlite::Result<()> {
+    let scheme: String = scheme
+        .trim()
+        .chars()
+        .filter(|character| !matches!(character, ':' | ','))
+        .flat_map(char::to_lowercase)
+        .collect();
+    let value = value.trim();
+    if scheme.is_empty() || value.is_empty() {
+        return Ok(());
+    }
+    transaction
+        .prepare_cached("INSERT OR REPLACE INTO identifiers(book, type, val) VALUES (?1, ?2, ?3)")?
+        .execute(params![book, scheme, value])?;
+    Ok(())
+}
+
+/// Set or clear `book`'s description; blank text clears it.
+pub(super) fn write_comments(
+    transaction: &Transaction<'_>,
+    book: BookId,
+    comments: Option<&str>,
+) -> rusqlite::Result<()> {
+    match comments.filter(|text| !text.trim().is_empty()) {
+        Some(text) => transaction
+            .prepare_cached(
+                "INSERT INTO comments(book, text) VALUES (?1, ?2) \
+                 ON CONFLICT(book) DO UPDATE SET text = excluded.text",
+            )?
+            .execute(params![book, text])?,
+        None => transaction
+            .prepare_cached("DELETE FROM comments WHERE book = ?1")?
+            .execute([book])?,
+    };
+    Ok(())
+}
+
+/// Set `book`'s publication date; `None` stores Calibre's "undefined date".
+pub(super) fn write_published(
+    transaction: &Transaction<'_>,
+    book: BookId,
+    published: Option<Timestamp>,
+) -> rusqlite::Result<()> {
+    let text = published.map_or_else(|| UNDEFINED_DATE_TEXT.to_owned(), format_timestamp);
+    transaction
+        .prepare_cached("UPDATE books SET pubdate = ?1 WHERE id = ?2")?
+        .execute(params![text, book])?;
+    Ok(())
 }
 
 /// Link `book` to exactly `values` (in order), creating values that do not exist yet and
@@ -545,7 +614,7 @@ const fn non_empty_or_unknown(text: &str) -> &str {
 }
 
 /// The trimmed text, or `None` when it is missing or blank.
-fn non_blank(text: Option<&str>) -> Option<&str> {
+pub(super) fn non_blank(text: Option<&str>) -> Option<&str> {
     text.map(str::trim).filter(|text| !text.is_empty())
 }
 

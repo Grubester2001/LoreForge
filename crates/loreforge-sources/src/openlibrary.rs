@@ -7,6 +7,7 @@ use std::sync::LazyLock;
 
 use futures_util::future::join_all;
 use jiff::tz::TimeZone;
+use loreforge_core::dates::parse_written_date;
 use loreforge_formats::BookMetadata;
 use loreforge_formats::values::{check_isbn, language_code};
 use regex::Regex;
@@ -48,11 +49,6 @@ const TOUCHED_FIELDS: &[Field] = &[
 /// A machine-made subject such as `nyt:hardcover-fiction=2021-01-01` or `award:hugo=1966`.
 static MACHINE_SUBJECT: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[\w-]+:\S").expect("valid regular expression"));
-/// A written-out date such as "August 1, 1978", "1 Aug. 1978" or "May 1987".
-static WRITTEN_DATE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)^(?:(\d{1,2})\s+)?([a-z]+)\.?\s+(?:(\d{1,2}),?\s+)?(\d{4})$")
-        .expect("valid regular expression")
-});
 /// A four-digit year anywhere, as in "c1978" or "[1978?]".
 static YEAR: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(\d{4})").expect("valid regular expression"));
@@ -302,45 +298,8 @@ fn language(code: &str) -> Option<String> {
 /// "May 1987", "c1978"); a missing day is the 15th as in Calibre.
 fn publication_date(text: &str) -> Option<jiff::Timestamp> {
     let today = TimeZone::UTC.to_datetime(jiff::Timestamp::now()).date();
-    let parse = |text: &str| loreforge_formats::dates::parse_date(text, &TimeZone::UTC, today);
-    if let Some(date) = parse(text) {
-        return Some(date);
-    }
-    if let Some(caps) = WRITTEN_DATE.captures(text.trim())
-        && let Some(month) = month_number(&caps[2])
-    {
-        let day = caps.get(1).or_else(|| caps.get(3)).map(|day| day.as_str());
-        let year = &caps[4];
-        return match day {
-            Some(day) => parse(&format!("{year}-{month:02}-{day:0>2}")),
-            None => parse(&format!("{year}-{month:02}")),
-        };
-    }
-    YEAR.captures(text).and_then(|caps| parse(&caps[1]))
-}
-
-/// The number of an English month name or its abbreviation (three letters or more).
-fn month_number(name: &str) -> Option<u8> {
-    const MONTHS: [&str; 12] = [
-        "january",
-        "february",
-        "march",
-        "april",
-        "may",
-        "june",
-        "july",
-        "august",
-        "september",
-        "october",
-        "november",
-        "december",
-    ];
-    let name = name.to_lowercase();
-    if name.len() < 3 {
-        return None;
-    }
-    let position = MONTHS.iter().position(|month| month.starts_with(&name))?;
-    u8::try_from(position + 1).ok()
+    let parse = |text: &str| parse_written_date(text, &TimeZone::UTC, today);
+    parse(text).or_else(|| YEAR.captures(text).and_then(|caps| parse(&caps[1])))
 }
 
 /// The cover of the book with the ISBN (or else Open Library edition id) in `identifiers`.

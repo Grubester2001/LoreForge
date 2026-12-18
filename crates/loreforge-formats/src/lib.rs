@@ -15,7 +15,6 @@ mod archive;
 pub mod comic;
 mod context;
 pub mod cover;
-pub mod dates;
 pub mod docx;
 pub mod entities;
 pub mod epub;

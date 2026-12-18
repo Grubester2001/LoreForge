@@ -10,7 +10,8 @@
 use std::path::PathBuf;
 use std::process::Command;
 
-use loreforge_sources::text::{fix_authors, titlecase};
+use loreforge_core::text::titlecase;
+use loreforge_sources::text::fix_authors;
 use loreforge_sources::{author_tokens, cleanup_title, title_tokens};
 use serde_json::{Value, json};
 

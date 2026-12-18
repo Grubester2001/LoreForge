@@ -213,12 +213,50 @@ All notable changes to LoreForge are recorded here. The format follows
 - `loreforge-formats` now exposes the helpers the sources use: `dates::parse_date`,
   `values::language_code` and `check_isbn`, `entities::replace_entities` and the `tree` XML
   reader.
+- File name patterns: `import::FileNamePattern` reads metadata from file names with a regular
+  expression of named groups, as Calibre's "Read metadata from file name" pattern does:
+  `title`, `author`, `series`, `series_index`, `isbn`, `publisher`, `published` and
+  `comments`. Optionally, it swaps author names written surname first. Names the pattern does
+  not match fall back to `Title - Author`, and dates without a time of day are read as
+  Calibre's `parse_only_date` reads them. `NewBook` now carries the series, series number,
+  publisher, publication date, ISBN and description, and `add_books` stores them. Checked
+  against `calibredb add` with the same pattern.
+- Bulk metadata editing: `CalibreLibrary::bulk_edit` applies a `BulkEdit` to many books in
+  one transaction, as Calibre's "Edit metadata in bulk" dialog does. It can swap title and
+  author, change title case (title case, capitalize, upper, lower, swap), and set authors,
+  rating, publisher, publication date, description and languages. Series can be set or
+  cleared, with automatic numbering after the highest number in the series or from a chosen
+  start and step. Tags can be added or removed (ignoring case), or all removed. Books whose
+  title or first author changes are renamed on disk; on any failure nothing changes and
+  renamed folders move back. Checked against the same edits made through Calibre's own
+  database calls, including the `metadata.opf` backups and a clean `check_library`.
+  Tagging 1,000 books and untagging them again takes about 1 s, most of it writing their
+  backups.
+- `loreforge_core::text` (author list splitting, Calibre's title case, capitalize, swap case)
+  and `loreforge_core::dates` (Calibre's date reading), shared by every crate.
 - `FormatError::Image` for images that cannot be decoded or re-encoded.
 - `FormatError::Unsupported` for format features LoreForge cannot handle.
 - Criterion benchmarks for PDF metadata: reading a 20 MB PDF with 2,000 pages takes about
   0.2 ms and writing an update about 30 ms (most of it flushing the file to disk).
 
+### Changed
+
+- `import::scan_folder` and `import::group_files` take the `FileNamePattern` to read file
+  names with; `import::guess_from_file_name` is replaced by `FileNamePattern::read`.
+  `AutoAddOptions` holds the pattern too, so `CalibreLibrary::auto_add` takes the options by
+  reference.
+- `loreforge_formats::dates` moved to `loreforge_core::dates`, and title case moved from
+  `loreforge_sources::text` to `loreforge_core::text`.
+- `metadata.opf` backups of many books are written together: one transaction and one read of
+  the library's settings for all of them, then the files written in parallel.
+
 ### Fixed
+
+- A change of title that only changes letter case now updates the title sort. Calibre's
+  trigger compares titles ignoring case, so LoreForge now sets the sort itself, as Calibre
+  does.
+- Authors read from file names are now also split on "and" and "with", as Calibre splits
+  them.
 
 - Writing OPF metadata into a package without a `unique-identifier` now replaces identifiers
   that have no `id`; they were kept as if they were the package's unique identifier.

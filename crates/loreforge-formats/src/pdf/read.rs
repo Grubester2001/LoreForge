@@ -102,7 +102,7 @@ fn from_info(info: &Info) -> BookMetadata {
         authors: info
             .values
             .get("Author")
-            .map_or_default(|authors| split_authors(authors).collect()),
+            .map_or_default(|authors| split_authors(authors)),
         ..BookMetadata::default()
     };
     if let Some(keywords) = info.values.get("Keywords") {

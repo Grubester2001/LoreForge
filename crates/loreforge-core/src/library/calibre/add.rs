@@ -23,7 +23,10 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use super::files::{ContentHash, FileStamp, LibraryFiles};
 use super::layout::{book_folder, file_stem};
-use super::write::{UNKNOWN, link_authors, mark_dirty, unique_names};
+use super::write::{
+    PUBLISHERS, SERIES, UNKNOWN, link_authors, mark_dirty, non_blank, replace_links, unique_names,
+    write_comments, write_identifier,
+};
 use super::{
     CalibreLibrary, LibraryError, UNDEFINED_DATE_TEXT, author_name_from_db, format_timestamp,
 };
@@ -88,10 +91,10 @@ impl CalibreLibrary {
     ///
     /// ```no_run
     /// use loreforge_core::library::calibre::{CalibreLibrary, Duplicates, OpenMode};
-    /// use loreforge_core::library::import::scan_folder;
+    /// use loreforge_core::library::import::{FileNamePattern, scan_folder};
     ///
     /// let mut library = CalibreLibrary::open("C:/Books/Calibre Library", OpenMode::ReadWrite)?;
-    /// let found = scan_folder("C:/Downloads".as_ref(), true)?;
+    /// let found = scan_folder("C:/Downloads".as_ref(), true, &FileNamePattern::default())?;
     /// for outcome in library.add_books(&found, Duplicates::Skip)? {
     ///     println!("{outcome:?}");
     /// }
@@ -146,8 +149,8 @@ impl CalibreLibrary {
             }
         }
 
-        let (id, stored) = self.insert_book(title, &authors, &sources)?;
-        self.backup_after_change(id);
+        let (id, stored) = self.insert_book(title, &authors, book, &sources)?;
+        self.backup_after_change(&[id]);
         // The hashes computed for the duplicate check describe the new copies too; keep them.
         for (file, hash) in stored.iter().zip(&incoming_hashes) {
             if let Some(hash) = hash {
@@ -247,12 +250,13 @@ impl CalibreLibrary {
         }
     }
 
-    /// Create the book's rows, folder and file copies in one transaction, undoing the copies if
-    /// anything fails.
+    /// Create the book's rows (with `title`, `authors` and the rest of `book`'s metadata),
+    /// folder and file copies in one transaction, undoing the copies if anything fails.
     fn insert_book(
         &mut self,
         title: &str,
         authors: &[&str],
+        book: &NewBook,
         sources: &[SourceFile],
     ) -> Result<(BookId, Vec<StoredFile>), LibraryError> {
         let transaction = self.conn.transaction()?;
@@ -260,11 +264,27 @@ impl CalibreLibrary {
         // The insert trigger fills in the title sort and a fresh uuid.
         transaction.execute(
             "INSERT INTO books(title, series_index, author_sort, timestamp, pubdate, \
-             last_modified, path, has_cover) VALUES (?1, 1.0, '', ?2, ?3, ?2, '', 0)",
-            params![title, now, UNDEFINED_DATE_TEXT],
+             last_modified, path, has_cover) VALUES (?1, ?2, '', ?3, ?4, ?3, '', 0)",
+            params![
+                title,
+                book.series_index.unwrap_or(1.0),
+                now,
+                book.published
+                    .map_or_else(|| UNDEFINED_DATE_TEXT.to_owned(), format_timestamp)
+            ],
         )?;
         let id = BookId::new(transaction.last_insert_rowid());
         link_authors(&transaction, id, authors)?;
+        if let Some(series) = non_blank(book.series.as_deref()) {
+            replace_links(&transaction, id, SERIES, &[series])?;
+        }
+        if let Some(publisher) = non_blank(book.publisher.as_deref()) {
+            replace_links(&transaction, id, PUBLISHERS, &[publisher])?;
+        }
+        if let Some(isbn) = &book.isbn {
+            write_identifier(&transaction, id, "isbn", isbn)?;
+        }
+        write_comments(&transaction, id, book.comments.as_deref())?;
 
         let folder = book_folder(id, title, authors[0]);
         transaction.execute(
@@ -740,12 +760,41 @@ mod tests {
     }
 
     #[test]
+    fn file_name_metadata_is_stored() -> Result<(), LibraryError> {
+        let (mut library, _files) = library();
+        let published = "1969-10-15T00:00:00Z".parse().expect("valid timestamp");
+        let book = NewBook {
+            title: "Dune Messiah".to_owned(),
+            authors: vec!["Frank Herbert".to_owned()],
+            series: Some("Dune".to_owned()),
+            series_index: Some(2.0),
+            publisher: Some("Putnam".to_owned()),
+            published: Some(published),
+            isbn: Some("978-0399101403".to_owned()),
+            comments: Some("The sequel.".to_owned()),
+            files: vec![PathBuf::from("in/other.epub")],
+        };
+
+        let id = added(library.add_books(&[book], Duplicates::Skip)?.remove(0));
+
+        let stored = library.book(id)?;
+        let series = stored.series.expect("a series");
+        assert_eq!((series.name.as_str(), series.index), ("Dune", 2.0));
+        assert_eq!(stored.publisher.as_deref(), Some("Putnam"));
+        assert_eq!(stored.published, Some(published));
+        assert_eq!(stored.identifiers["isbn"], "978-0399101403");
+        assert_eq!(stored.comments.as_deref(), Some("The sequel."));
+        Ok(())
+    }
+
+    #[test]
     fn unknown_title_and_author_fall_back_like_calibre() -> Result<(), LibraryError> {
         let (mut library, _files) = library();
         let book = NewBook {
             title: "  ".to_owned(),
             authors: Vec::new(),
             files: vec![PathBuf::from("in/other.epub")],
+            ..NewBook::default()
         };
 
         let id = added(library.add_books(&[book], Duplicates::Skip)?.remove(0));

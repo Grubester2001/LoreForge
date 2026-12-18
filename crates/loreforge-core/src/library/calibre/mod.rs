@@ -17,6 +17,7 @@
 mod add;
 mod auto_add;
 mod backup;
+mod bulk;
 mod cover;
 mod custom;
 mod files;
@@ -42,6 +43,7 @@ use thiserror::Error;
 pub use self::add::{AddOutcome, DuplicateReason, Duplicates};
 pub use self::auto_add::{AutoAddOptions, AutoAdded};
 pub use self::backup::{BackupSummary, OPF_FILE};
+pub use self::bulk::{BulkEdit, CaseChange, FieldChange, SeriesChange, SeriesNumbering};
 pub use self::cover::COVER_FILE;
 pub use self::custom::{CustomColumn, CustomDatatype};
 use self::files::{LibraryFiles, OsFiles};

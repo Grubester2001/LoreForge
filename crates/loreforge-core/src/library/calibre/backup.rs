@@ -5,6 +5,9 @@
 //! writes the backup right after each change, and [`CalibreLibrary::backup_metadata`] catches up
 //! on books changed elsewhere.
 
+use std::path::PathBuf;
+
+use rayon::prelude::*;
 use rusqlite::{Transaction, TransactionBehavior};
 
 use super::opf::{self, LinkMaps};
@@ -76,55 +79,92 @@ impl CalibreLibrary {
             .prepare_cached("SELECT book FROM metadata_dirtied ORDER BY book")?
             .query_map([], |row| row.get(0))?
             .collect::<rusqlite::Result<_>>()?;
-        let mut summary = BackupSummary::default();
-        for book in marked {
-            match self.backup_book(book) {
-                Ok(()) => summary.written += 1,
-                Err(error) => {
-                    tracing::warn!(%book, %error, "could not write metadata backup");
-                    summary.failed += 1;
-                }
+        self.backup_books(&marked)
+    }
+
+    /// Back up `books` right after a change. A failure only leaves a book marked, because the
+    /// change itself has already been saved.
+    pub(super) fn backup_after_change(&self, books: &[BookId]) {
+        match self.backup_books(books) {
+            Ok(summary) if summary.failed > 0 => {
+                tracing::warn!(failed = summary.failed, "some metadata backups stay queued");
+            }
+            Ok(_) => {}
+            Err(error) => {
+                tracing::warn!(%error, "could not write metadata backups; they stay queued");
             }
         }
-        Ok(summary)
     }
 
-    /// Back up `book` right after a change. A failure only leaves the book marked, because the
-    /// change itself has already been saved.
-    pub(super) fn backup_after_change(&self, book: BookId) {
-        if let Err(error) = self.backup_book(book) {
-            tracing::warn!(%book, %error, "could not write metadata backup; it stays queued");
-        }
-    }
-
-    /// Write one book's backup and clear its mark.
+    /// Write the backups of `books` and clear their marks.
     ///
     /// Holds the database write lock throughout, so a change made meanwhile by another program
-    /// waits and marks the book again afterwards instead of being lost.
-    fn backup_book(&self, book: BookId) -> Result<(), LibraryError> {
+    /// waits and marks the book again afterwards instead of being lost. The documents are read
+    /// one by one, then written to disk in parallel.
+    fn backup_books(&self, books: &[BookId]) -> Result<BackupSummary, LibraryError> {
         // `new_unchecked` takes `&Connection` rather than `&mut`, so `self.book` can run inside
         // the transaction. The transaction rolls back if dropped without `commit`.
         let transaction = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
-        match self.book(book) {
-            Ok(record) => {
-                let document = opf::render(
-                    &record,
-                    &self.links(book)?,
-                    &self.custom_columns()?,
-                    &self.user_categories()?,
-                );
-                let path = self.root.join(&record.path).join(OPF_FILE);
-                self.files.write_atomically(&path, document.as_bytes())?;
-            }
-            // A deleted book needs no backup; just drop its mark.
-            Err(LibraryError::BookNotFound(_)) => {}
-            Err(error) => return Err(error),
+        let custom_columns = self.custom_columns()?;
+        let user_categories = self.user_categories()?;
+        let mut summary = BackupSummary::default();
+        // Each book's document and where it goes; `None` for a deleted book, which needs no
+        // backup, only its mark dropped.
+        let mut documents: Vec<(BookId, Option<(PathBuf, String)>)> =
+            Vec::with_capacity(books.len());
+        for &book in books {
+            let record = match self.book(book) {
+                Ok(record) => record,
+                Err(LibraryError::BookNotFound(_)) => {
+                    documents.push((book, None));
+                    continue;
+                }
+                Err(error) => {
+                    tracing::warn!(%book, %error, "could not read book for its metadata backup");
+                    summary.failed += 1;
+                    continue;
+                }
+            };
+            let document = opf::render(
+                &record,
+                &self.links(book)?,
+                &custom_columns,
+                &user_categories,
+            );
+            documents.push((
+                book,
+                Some((self.root.join(&record.path).join(OPF_FILE), document)),
+            ));
         }
-        transaction
-            .prepare_cached("DELETE FROM metadata_dirtied WHERE book = ?1")?
-            .execute([book])?;
+        // `par_iter` spreads the file writes over every core (rayon). Only the file system is
+        // borrowed in the closure: it is `Sync`, while the database connection is not.
+        let files = self.files.as_ref();
+        let written: Vec<(BookId, bool)> = documents
+            .par_iter()
+            .map(|(book, document)| {
+                let Some((path, text)) = document else {
+                    return (*book, false);
+                };
+                if let Err(error) = files.write_atomically(path, text.as_bytes()) {
+                    tracing::warn!(%book, %error, "could not write metadata backup");
+                    return (*book, true);
+                }
+                (*book, false)
+            })
+            .collect();
+        let mut unmark =
+            transaction.prepare_cached("DELETE FROM metadata_dirtied WHERE book = ?1")?;
+        for (book, failed) in written {
+            if failed {
+                summary.failed += 1;
+            } else {
+                summary.written += 1;
+                unmark.execute([book])?;
+            }
+        }
+        drop(unmark);
         transaction.commit()?;
-        Ok(())
+        Ok(summary)
     }
 
     /// The links attached to the values `book` uses.

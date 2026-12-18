@@ -9,7 +9,7 @@ use std::fmt::Write as _;
 use std::hint::black_box;
 
 use criterion::{Criterion, criterion_group, criterion_main};
-use loreforge_sources::text::titlecase;
+use loreforge_core::text::titlecase;
 use loreforge_sources::{BoxFuture, HttpClient, MetadataDownloader, Query, Response, SourceError};
 
 /// Answers from memory.

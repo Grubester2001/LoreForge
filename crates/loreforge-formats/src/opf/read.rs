@@ -7,9 +7,9 @@ use jiff::tz::TimeZone;
 use loreforge_core::library::model::Rating;
 
 use super::tree::{Element, Package};
-use crate::dates::parse_date;
 use crate::values::{calibre_rating, collapse, language_code, split_authors, valid_isbn};
 use crate::{BookMetadata, ReadContext, Series};
+use loreforge_core::dates::parse_date;
 
 /// Identifier schemes that name the file itself rather than the book.
 const FILE_SCHEMES: [&str; 2] = ["uuid", "calibre"];

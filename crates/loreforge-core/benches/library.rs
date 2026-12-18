@@ -5,7 +5,8 @@
 //! a yes/no column and a multi-value text column) and measures opening it and
 //! loading every book (roadmap budget: under 2 seconds), and loading a single book, which every
 //! edit does to write the book's `metadata.opf` backup, the duplicate check that runs before
-//! adding books, and searching every book (by words, fields, a regex and a user category).
+//! adding books, searching every book (by words, fields, a regex and a user category), tagging
+//! 1,000 books in one bulk edit, and reading metadata from 1,000 file names.
 //!
 //! Run with `cargo bench -p loreforge-core --bench library`.
 
@@ -15,10 +16,10 @@ use std::time::Duration;
 
 use criterion::{Criterion, criterion_group, criterion_main};
 use loreforge_core::library::calibre::{
-    AddOutcome, CalibreLibrary, DATABASE_FILE, Duplicates, OpenMode,
+    AddOutcome, BulkEdit, CalibreLibrary, DATABASE_FILE, Duplicates, OpenMode,
 };
 use loreforge_core::library::ids::BookId;
-use loreforge_core::library::import::NewBook;
+use loreforge_core::library::import::{FileNamePattern, NewBook};
 use loreforge_core::library::model::{CategoryItem, UserCategory};
 use loreforge_core::library::search::{Query, SearchContext, SearchDefinitions, search};
 use rusqlite::{Connection, params};
@@ -195,6 +196,7 @@ fn bench_load_library(c: &mut Criterion) {
         title: "Book 50000".to_owned(),
         authors: vec!["Author 1".to_owned()],
         files: vec![source],
+        ..NewBook::default()
     };
     let mut writable =
         CalibreLibrary::open(folder.path(), OpenMode::ReadWrite).expect("open library");
@@ -244,7 +246,45 @@ fn bench_load_library(c: &mut Criterion) {
             black_box(outcomes)
         });
     });
+    bench_bulk_edit_and_file_names(&mut group, &mut writable, &books, folder.path());
     group.finish();
+}
+
+/// Tagging 1,000 books in one bulk edit, and reading metadata from 1,000 file names.
+fn bench_bulk_edit_and_file_names(
+    group: &mut criterion::BenchmarkGroup<'_, criterion::measurement::WallTime>,
+    writable: &mut CalibreLibrary,
+    books: &[loreforge_core::library::model::Book],
+    root: &Path,
+) {
+    // Tag 1,000 books and untag them again, so every iteration starts from the same library.
+    // Their folders exist, so the edit writes their `metadata.opf` backups as it would for real.
+    let chosen: Vec<BookId> = (1..=1000).map(BookId::new).collect();
+    for book in &books[..1000] {
+        std::fs::create_dir_all(root.join(&book.path)).expect("create book folder");
+    }
+    let tag = BulkEdit::new().add_tags(["bench"]);
+    let untag = BulkEdit::new().remove_tags(["bench"]);
+    group.bench_function("bulk_tag_and_untag_1000_books", |b| {
+        b.iter(|| {
+            writable.bulk_edit(&chosen, &tag).expect("tag books");
+            writable.bulk_edit(&chosen, &untag).expect("untag books");
+        });
+    });
+    let pattern = FileNamePattern::new(
+        r"(?P<series>.+?) (?P<series_index>[\d.]+) - (?P<title>.+) - (?P<author>.+)",
+    )
+    .expect("valid pattern");
+    let names: Vec<String> = (0..1000)
+        .map(|number| format!("Saga {number} - Book_{number} - Author {number} and Someone Else"))
+        .collect();
+    group.bench_function("read_1000_file_names", |b| {
+        b.iter(|| {
+            for name in &names {
+                black_box(pattern.read(name));
+            }
+        });
+    });
 }
 
 criterion_group!(benches, bench_load_library);

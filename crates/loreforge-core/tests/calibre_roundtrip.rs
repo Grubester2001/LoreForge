@@ -12,10 +12,11 @@ use std::process::Command;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use loreforge_core::library::calibre::{
-    AddOutcome, CalibreLibrary, DATABASE_FILE, Duplicates, OPF_FILE, OpenMode, SIDECAR_FILE,
+    AddOutcome, BulkEdit, CalibreLibrary, CaseChange, DATABASE_FILE, Duplicates, FieldChange,
+    OPF_FILE, OpenMode, SIDECAR_FILE, SeriesChange, SeriesNumbering,
 };
 use loreforge_core::library::ids::BookId;
-use loreforge_core::library::import::NewBook;
+use loreforge_core::library::import::{FileNamePattern, NewBook, group_files};
 use loreforge_core::library::model::{CategoryItem, CustomValue, Rating, UserCategory};
 use loreforge_core::library::search::{Query, SearchContext, search};
 use serde_json::Value;
@@ -228,6 +229,7 @@ fn added_books_match_calibre_adds() {
         title: "Dune".to_owned(),
         authors: vec!["Frank Herbert".to_owned()],
         files: vec![source.clone()],
+        ..NewBook::default()
     };
     let outcomes = library
         .add_books(&[book], Duplicates::Skip)
@@ -247,6 +249,7 @@ fn added_books_match_calibre_adds() {
         title: "Another Title".to_owned(),
         authors: vec!["Someone Else".to_owned()],
         files: vec![source.clone()],
+        ..NewBook::default()
     };
     let data_folder = folder.path().join("data");
     let mut library = CalibreLibrary::open(&by_loreforge, OpenMode::ReadWrite)
@@ -1018,4 +1021,317 @@ fn as_calibre_lists(book: &loreforge_core::library::model::Book) -> Value {
         fields.insert("comments".to_owned(), Value::from(comments.as_str()));
     }
     entry
+}
+
+/// Path to `calibre-debug`, next to `calibredb`.
+fn calibre_debug() -> PathBuf {
+    calibredb().with_file_name(format!("calibre-debug{}", std::env::consts::EXE_SUFFIX))
+}
+
+/// Run a Calibre program with its settings in `config` (an empty folder for a fresh Calibre).
+fn run_with_config(program: &Path, config: &Path, args: &[&std::ffi::OsStr]) -> String {
+    let output = Command::new(program)
+        .args(args)
+        .env("CALIBRE_CONFIG_DIRECTORY", config)
+        .output()
+        .expect("Calibre runs");
+    assert!(
+        output.status.success(),
+        "{} {args:?} failed: {}",
+        program.display(),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).expect("Calibre prints UTF-8")
+}
+
+/// Run `script` with `calibre-debug`, passing `library` as its last argument.
+fn run_calibre_script(config: &Path, script: &str, library: &Path) -> String {
+    let file = config.join("script.py");
+    std::fs::write(&file, script).expect("write script");
+    run_with_config(
+        &calibre_debug(),
+        config,
+        &[file.as_os_str(), "--".as_ref(), library.as_os_str()],
+    )
+}
+
+/// Every book of a library, sorted by title, as text holding the fields bulk edits and file
+/// name patterns change (tags sorted, as Calibre shows them).
+fn book_summaries(library: &Path, with_paths: bool) -> Vec<String> {
+    let library = CalibreLibrary::open(library, OpenMode::ReadOnly).expect("open library");
+    let mut summaries: Vec<String> = library
+        .books()
+        .expect("load books")
+        .into_iter()
+        .map(|book| {
+            let mut tags = book.tags.clone();
+            tags.sort_unstable();
+            let authors: Vec<&str> = book
+                .authors
+                .iter()
+                .map(|author| author.name.as_str())
+                .collect();
+            let files: Vec<String> = book
+                .files
+                .iter()
+                .map(|file| file.file_stem.clone())
+                .collect();
+            let path = if with_paths { book.path.as_str() } else { "" };
+            format!(
+                "{} | sort {} | {authors:?} sort {} | {:?} | tags {tags:?} | {:?} | {:?} | {:?} \
+                 | {:?} | {:?} | {:?} | {path} {files:?}",
+                book.title,
+                book.title_sort,
+                book.author_sort,
+                book.series.map(|series| (series.name, series.index)),
+                book.publisher,
+                book.rating,
+                book.languages,
+                book.published.map(|date| date.to_string()),
+                book.identifiers,
+                book.comments,
+            )
+        })
+        .collect();
+    summaries.sort_unstable();
+    summaries
+}
+
+#[test]
+#[ignore = "needs Calibre: set LOREFORGE_CALIBREDB"]
+fn file_name_patterns_match_calibre_adds() {
+    let _turn = calibre_turn();
+    let folder = tempfile::tempdir().expect("temp dir");
+    let config = folder.path().join("cfg");
+    std::fs::create_dir(&config).expect("create config folder");
+    let pattern = r"(?P<series>.+?) (?P<series_index>[\d.]+) - (?P<title>.+) \[(?P<isbn>[^]]+)\] (?P<published>\S+) (?P<publisher>[^-]+) - (?P<author>.+)";
+    // Calibre adds by file name alone when it is told not to read metadata from the files.
+    let settings = format!(
+        "from calibre.utils.config import prefs\n\
+         prefs.set('filename_pattern', {pattern:?})\n\
+         prefs.set('read_file_metadata', False)\n"
+    );
+    std::fs::write(config.join("settings.py"), &settings).expect("write settings script");
+    run_with_config(
+        &calibre_debug(),
+        &config,
+        &[config.join("settings.py").as_os_str()],
+    );
+    let names = [
+        "Saga 2.5 - Dune_Messiah [978-0441013593] 1969-10 Putnam - Frank Herbert and Jane Doe.txt",
+        "Foundation 1 - Foundation [0553293354] 1951-06-01 Gnome Press - Isaac Asimov.txt",
+        "S 3 - A Title [x] nodate P - Doe, John with Roe.txt",
+        "Q 7 - Written [y] May_1987 Pub - A & B.txt",
+        "plain name.txt",
+        "No Series - Just Title - Someone.txt",
+    ];
+    let inbox = folder.path().join("in");
+    std::fs::create_dir(&inbox).expect("create inbox");
+    let files: Vec<PathBuf> = names
+        .iter()
+        .enumerate()
+        .map(|(number, name)| {
+            let path = inbox.join(name);
+            std::fs::write(&path, format!("book {number}")).expect("write book");
+            path
+        })
+        .collect();
+    let by_calibre = folder.path().join("cal");
+    let by_loreforge = folder.path().join("lf");
+    let mut add_args: Vec<&std::ffi::OsStr> = vec![
+        "add".as_ref(),
+        "--library-path".as_ref(),
+        by_calibre.as_os_str(),
+    ];
+    add_args.extend(files.iter().map(|file| file.as_os_str()));
+    run_with_config(&calibredb(), &config, &add_args);
+    run_calibredb(&by_loreforge, &["list"]);
+
+    let file_pattern = FileNamePattern::new(pattern).expect("valid pattern");
+    let mut library =
+        CalibreLibrary::open(&by_loreforge, OpenMode::ReadWrite).expect("open library");
+    let outcomes = library
+        .add_books(&group_files(files, &file_pattern), Duplicates::Add)
+        .expect("add books");
+    assert!(
+        outcomes
+            .iter()
+            .all(|outcome| matches!(outcome, Ok(AddOutcome::Added(_))))
+    );
+    drop(library);
+
+    assert_eq!(
+        book_summaries(&by_loreforge, false),
+        book_summaries(&by_calibre, false)
+    );
+}
+
+/// A Calibre library of four books for [`bulk_edits_match_calibre`], added by Calibre in
+/// `folder`.
+fn calibre_library_for_bulk_edits(folder: &Path) -> PathBuf {
+    let by_calibre = folder.join("cal");
+    let books: [&[&str]; 4] = [
+        &[
+            "--title",
+            "Frank Herbert",
+            "--authors",
+            "Dune",
+            "--tags",
+            "Fiction,old",
+            "--series",
+            "Saga",
+            "--series-index",
+            "2",
+        ],
+        &["--title", "A & B", "--authors", "X and Y & Z"],
+        &[
+            "--title",
+            "the lord of the rings",
+            "--authors",
+            "J. R. R. Tolkien",
+            "--series",
+            "Saga",
+            "--series-index",
+            "3.5",
+            "--tags",
+            "keep",
+        ],
+        &[
+            "--title",
+            "A TALE OF TWO CITIES",
+            "--authors",
+            "Charles Dickens",
+        ],
+    ];
+    for (number, options) in books.iter().enumerate() {
+        let file = folder.join(format!("{number}.txt"));
+        std::fs::write(&file, format!("book {number}")).expect("write book");
+        let mut args = vec!["add", "--duplicates"];
+        args.extend_from_slice(options);
+        args.push(file.to_str().expect("UTF-8 temp path"));
+        run_calibredb(&by_calibre, &args);
+    }
+    by_calibre
+}
+
+/// Calibre's side of [`bulk_edits_match_calibre`]: each step does what the bulk metadata
+/// editor does for that option, through Calibre's own database calls.
+const CALIBRE_BULK_STEPS: &str = r"
+import sys
+from datetime import datetime, timezone
+from calibre.db.legacy import LibraryDatabase
+from calibre.db import _get_next_series_num_for_list
+from calibre.ebooks.metadata import authors_to_string, string_to_authors
+from calibre.utils.titlecase import titlecase
+
+db = LibraryDatabase(sys.argv[-1])
+cache = db.new_api
+
+def swap(ids):
+    for book in ids:
+        title = cache.field_for('title', book)
+        authors = cache.field_for('authors', book)
+        cache.set_field('title', {book: authors_to_string(authors)})
+        cache.set_field('authors', {book: string_to_authors(title)})
+
+def title_case(ids):
+    cache.set_field('title', {book: titlecase(cache.field_for('title', book)) for book in ids})
+
+def series_next(ids, name):
+    current = cache.get_next_series_num_for(name, current_indices=True)
+    cache.set_field('series', {book: name for book in ids})
+    numbers = {}
+    for book in ids:
+        number = _get_next_series_num_for_list(sorted(current.values()), unwrap=False)
+        current[book] = numbers[book] = number
+    cache.set_field('series_index', numbers)
+
+swap([1, 2])
+title_case([3, 4])
+db.bulk_modify_tags([1, 2, 3, 4], add=['New', 'new', 'Extra'], remove=['old', 'extra'])
+series_next([2, 4], 'Saga')
+cache.set_field('publisher', {1: 'Ace', 3: 'Ace'})
+cache.set_field('rating', {1: 8, 3: 8})
+cache.set_field('languages', {1: ('eng', 'fra'), 3: ('eng', 'fra')})
+when = datetime(1965, 8, 1, tzinfo=timezone.utc)
+cache.set_field('pubdate', {1: when, 3: when})
+cache.set_field('comments', {1: '<p>Shared.</p>', 3: '<p>Shared.</p>'})
+cache.set_field('authors', {4: ['Jane Doe']})
+cache.set_field('series', {1: ''})
+cache.set_field('series_index', {1: 1.0})
+# Write the metadata.opf backups now rather than from Calibre's background thread.
+cache.dump_metadata()
+";
+
+#[test]
+#[ignore = "needs Calibre: set LOREFORGE_CALIBREDB"]
+fn bulk_edits_match_calibre() {
+    let _turn = calibre_turn();
+    let folder = tempfile::tempdir().expect("temp dir");
+    let config = folder.path().join("cfg");
+    std::fs::create_dir(&config).expect("create config folder");
+    let by_calibre = calibre_library_for_bulk_edits(folder.path());
+    let by_loreforge = folder.path().join("lf");
+    copy_tree(&by_calibre, &by_loreforge);
+
+    run_calibre_script(&config, CALIBRE_BULK_STEPS, &by_calibre);
+
+    let mut library =
+        CalibreLibrary::open(&by_loreforge, OpenMode::ReadWrite).expect("open library");
+    let id = BookId::new;
+    let shared = BulkEdit::new()
+        .publisher(FieldChange::Set("Ace".to_owned()))
+        .rating(FieldChange::Set(
+            Rating::from_half_stars(8).expect("valid rating"),
+        ))
+        .languages(FieldChange::Set(vec!["eng".to_owned(), "fra".to_owned()]))
+        .published(FieldChange::Set(
+            "1965-08-01T00:00:00Z".parse().expect("valid date"),
+        ))
+        .comments(FieldChange::Set("<p>Shared.</p>".to_owned()));
+    let steps: [(Vec<BookId>, BulkEdit); 7] = [
+        (vec![id(1), id(2)], BulkEdit::new().swap_title_and_author()),
+        (
+            vec![id(3), id(4)],
+            BulkEdit::new().title_case(CaseChange::TitleCase),
+        ),
+        (
+            (1..=4).map(id).collect(),
+            BulkEdit::new()
+                .add_tags(["New", "new", "Extra"])
+                .remove_tags(["old", "extra"]),
+        ),
+        (
+            vec![id(2), id(4)],
+            BulkEdit::new().series(SeriesChange::Set {
+                name: "Saga".to_owned(),
+                numbering: SeriesNumbering::Next,
+            }),
+        ),
+        (vec![id(1), id(3)], shared),
+        (vec![id(4)], BulkEdit::new().authors(["Jane Doe"])),
+        (vec![id(1)], BulkEdit::new().series(SeriesChange::Clear)),
+    ];
+    for (books, edit) in &steps {
+        library.bulk_edit(books, edit).expect("bulk edit");
+    }
+    drop(library);
+
+    assert_eq!(
+        book_summaries(&by_loreforge, true),
+        book_summaries(&by_calibre, true)
+    );
+    // Calibre gives a book without languages its interface language in the backup, which
+    // LoreForge leaves out on purpose (a restore would otherwise invent a language).
+    let calibre_backups: Vec<(PathBuf, String)> = backups(&by_calibre)
+        .into_iter()
+        .map(|(path, text)| {
+            (
+                path,
+                text.replace("\n        <dc:language>en</dc:language>", ""),
+            )
+        })
+        .collect();
+    assert_eq!(backups(&by_loreforge), calibre_backups);
+    assert_check_library_clean(&by_loreforge);
 }
