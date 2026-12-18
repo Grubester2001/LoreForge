@@ -24,6 +24,19 @@ All notable changes to LoreForge are recorded here. The format follows
   `CalibreLibrary::backup_metadata` catches up on books changed elsewhere. Libraries that use
   custom columns or user categories leave backups to Calibre until LoreForge supports them.
 - `CalibreLibrary::book` loads a single book.
+- Add books with `CalibreLibrary::add_books`: files are copied in under Calibre's folder and
+  file names, and each book's rows match what `calibredb add` writes (verified against Calibre
+  9.20). Originals are never moved or changed, and a failed add leaves no trace.
+  Duplicates are found by title and author (ignoring case, accents, punctuation, a leading
+  article and author name order) and by identical file contents; they are skipped or added
+  anyway, as asked.
+- `import::scan_folder` finds books in a folder (optionally with subfolders), grouping files
+  with the same name into one book with several formats; `import::guess_from_file_name` reads
+  `Title - Author` file names like Calibre. Single-file audiobooks (M4B) are included.
+- LoreForge-only data lives in a separate `loreforge.db` in the per-user data folder
+  (`%LOCALAPPDATA%\LoreForge` on Windows, `~/.local/share/LoreForge` on Linux), keyed by the
+  library's id, so Calibre's Check Library never sees an unknown file. It starts with a cache of
+  file hashes for duplicate detection.
 - Calibre-compatible title and author sort keys, checked against Calibre 9.20's output.
 - Typed ids (`BookId`, `AuthorId`, `SeriesId`) and the `Book` record.
 - Opt-in round-trip tests against a real Calibre install (`LOREFORGE_CALIBREDB`), and a benchmark

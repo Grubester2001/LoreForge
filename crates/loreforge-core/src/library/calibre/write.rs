@@ -20,7 +20,7 @@ use crate::library::model::Rating;
 use crate::library::sort::{author_sort, join_author_sorts};
 
 /// Title and author Calibre uses when none is given.
-const UNKNOWN: &str = "Unknown";
+pub(super) const UNKNOWN: &str = "Unknown";
 
 /// How one kind of shared value (a tag, a series, ...) is stored: a value table holding each
 /// distinct value once, and a link table joining books to values.
@@ -116,39 +116,7 @@ impl CalibreLibrary {
             names.push(UNKNOWN);
         }
         self.change_book(book, Folders::Relocate, |transaction| {
-            let previous: Vec<AuthorId> =
-                linked_ids(transaction, "books_authors_link", "author", book)?;
-            transaction.execute("DELETE FROM books_authors_link WHERE book = ?1", [book])?;
-
-            let mut sorts = Vec::with_capacity(names.len());
-            for name in &names {
-                let stored_name = author_name_to_db(name);
-                transaction
-                    .prepare_cached(
-                        "INSERT INTO authors(name, sort) VALUES (?1, ?2) \
-                         ON CONFLICT(name) DO NOTHING",
-                    )?
-                    .execute(params![stored_name, author_sort(name)])?;
-                let (author, sort): (AuthorId, Option<String>) = transaction
-                    .prepare_cached("SELECT id, sort FROM authors WHERE name = ?1")?
-                    .query_row([&stored_name], |row| Ok((row.get(0)?, row.get(1)?)))?;
-                transaction
-                    .prepare_cached("INSERT INTO books_authors_link(book, author) VALUES (?1, ?2)")?
-                    .execute(params![book, author])?;
-                sorts.push(sort.unwrap_or_else(|| author_sort(name).into_owned()));
-            }
-            transaction.execute(
-                "UPDATE books SET author_sort = ?1 WHERE id = ?2",
-                params![join_author_sorts(sorts.iter().map(String::as_str)), book],
-            )?;
-            delete_orphans(
-                transaction,
-                "authors",
-                "books_authors_link",
-                "author",
-                &previous,
-            )?;
-            Ok(())
+            link_authors(transaction, book, &names)
         })
     }
 
@@ -431,6 +399,50 @@ enum Folders {
     Keep,
 }
 
+/// Link `book` to exactly the authors `names` (in order, already deduplicated and non-empty),
+/// creating authors that do not exist yet, recompute its author sort, and delete previously
+/// linked authors no book uses any more.
+pub(super) fn link_authors(
+    transaction: &Transaction<'_>,
+    book: BookId,
+    names: &[&str],
+) -> rusqlite::Result<()> {
+    let previous: Vec<AuthorId> = linked_ids(transaction, "books_authors_link", "author", book)?;
+    transaction
+        .prepare_cached("DELETE FROM books_authors_link WHERE book = ?1")?
+        .execute([book])?;
+
+    let mut sorts = Vec::with_capacity(names.len());
+    for name in names {
+        let stored_name = author_name_to_db(name);
+        transaction
+            .prepare_cached(
+                "INSERT INTO authors(name, sort) VALUES (?1, ?2) ON CONFLICT(name) DO NOTHING",
+            )?
+            .execute(params![stored_name, author_sort(name)])?;
+        let (author, sort): (AuthorId, Option<String>) = transaction
+            .prepare_cached("SELECT id, sort FROM authors WHERE name = ?1")?
+            .query_row([&stored_name], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        transaction
+            .prepare_cached("INSERT INTO books_authors_link(book, author) VALUES (?1, ?2)")?
+            .execute(params![book, author])?;
+        sorts.push(sort.unwrap_or_else(|| author_sort(name).into_owned()));
+    }
+    transaction
+        .prepare_cached("UPDATE books SET author_sort = ?1 WHERE id = ?2")?
+        .execute(params![
+            join_author_sorts(sorts.iter().map(String::as_str)),
+            book
+        ])?;
+    delete_orphans(
+        transaction,
+        "authors",
+        "books_authors_link",
+        "author",
+        &previous,
+    )
+}
+
 /// Link `book` to exactly `values` (in order), creating values that do not exist yet and
 /// deleting previously linked values that no book uses any more.
 fn replace_links<V: ToSql>(
@@ -503,7 +515,7 @@ fn delete_orphans<T: ToSql>(
 
 /// Record that a book's metadata changed, the way Calibre does: bump `last_modified` and queue
 /// the book for an OPF backup rewrite.
-fn mark_dirty(transaction: &Transaction<'_>, book: BookId) -> rusqlite::Result<()> {
+pub(super) fn mark_dirty(transaction: &Transaction<'_>, book: BookId) -> rusqlite::Result<()> {
     transaction
         .prepare_cached("UPDATE books SET last_modified = ?1 WHERE id = ?2")?
         .execute(params![format_timestamp(Timestamp::now()), book])?;
@@ -538,7 +550,7 @@ fn non_blank(text: Option<&str>) -> Option<&str> {
 
 /// Trim names and drop blanks and repeats (ignoring ASCII case, like SQLite's `NOCASE`),
 /// keeping the first spelling and the original order.
-fn unique_names<'a>(names: &[&'a str]) -> Vec<&'a str> {
+pub(super) fn unique_names<'a>(names: &[&'a str]) -> Vec<&'a str> {
     let mut unique: Vec<&str> = Vec::with_capacity(names.len());
     for name in names.iter().map(|name| name.trim()) {
         if !name.is_empty() && !unique.iter().any(|seen| seen.eq_ignore_ascii_case(name)) {

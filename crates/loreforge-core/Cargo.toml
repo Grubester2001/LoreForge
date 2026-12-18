@@ -21,7 +21,9 @@ harness = false
 
 [dependencies]
 aho-corasick = "1"
+blake3 = { version = "1.8", features = ["mmap", "rayon"] }
 deunicode = "1"
+dirs = "7"
 jiff = { version = "1", default-features = false, features = ["std"] }
 rusqlite = { version = "0.44", features = ["bundled", "functions"] }
 thiserror = "2"

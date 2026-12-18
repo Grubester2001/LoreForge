@@ -3,7 +3,8 @@
 //! Builds a 100,000-book library (each book with two authors, three tags, a series, a publisher,
 //! a rating, a language, an identifier, a description and a file) and measures opening it and
 //! loading every book (roadmap budget: under 2 seconds), and loading a single book, which every
-//! edit does to write the book's `metadata.opf` backup.
+//! edit does to write the book's `metadata.opf` backup, and the duplicate check that runs before
+//! adding books.
 //!
 //! Run with `cargo bench -p loreforge-core --bench library`.
 
@@ -12,8 +13,11 @@ use std::path::Path;
 use std::time::Duration;
 
 use criterion::{Criterion, criterion_group, criterion_main};
-use loreforge_core::library::calibre::{CalibreLibrary, DATABASE_FILE, OpenMode};
+use loreforge_core::library::calibre::{
+    AddOutcome, CalibreLibrary, DATABASE_FILE, Duplicates, OpenMode,
+};
 use loreforge_core::library::ids::BookId;
+use loreforge_core::library::import::NewBook;
 use rusqlite::{Connection, params};
 
 const BOOK_COUNT: i64 = 100_000;
@@ -145,6 +149,27 @@ fn bench_load_library(c: &mut Criterion) {
                     .book(BookId::new(BOOK_COUNT / 2))
                     .expect("load book"),
             )
+        });
+    });
+
+    // A duplicate of book 50,000 (whose first author is "Author 1"), so nothing is written and
+    // every iteration measures indexing the library plus the check itself.
+    let source = folder.path().join("Book 50000.epub");
+    std::fs::write(&source, b"book").expect("write sample file");
+    let duplicate = NewBook {
+        title: "Book 50000".to_owned(),
+        authors: vec!["Author 1".to_owned()],
+        files: vec![source],
+    };
+    let mut writable =
+        CalibreLibrary::open(folder.path(), OpenMode::ReadWrite).expect("open library");
+    group.bench_function("duplicate_check_one_book", |b| {
+        b.iter(|| {
+            let outcomes = writable
+                .add_books(std::slice::from_ref(&duplicate), Duplicates::Skip)
+                .expect("check duplicates");
+            assert!(matches!(outcomes[..], [Ok(AddOutcome::Duplicate { .. })]));
+            black_box(outcomes)
         });
     });
     group.finish();

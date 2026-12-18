@@ -11,8 +11,11 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use loreforge_core::library::calibre::{CalibreLibrary, DATABASE_FILE, OPF_FILE, OpenMode};
+use loreforge_core::library::calibre::{
+    AddOutcome, CalibreLibrary, DATABASE_FILE, Duplicates, OPF_FILE, OpenMode, SIDECAR_FILE,
+};
 use loreforge_core::library::ids::BookId;
+use loreforge_core::library::import::NewBook;
 use loreforge_core::library::model::Rating;
 use serde_json::Value;
 
@@ -179,16 +182,7 @@ fn calibre_reads_loreforge_changes() {
         "old folder gone"
     );
 
-    // Problems are printed one CSV line each; the only other output is a progress message.
-    let report = run_calibredb(&root, &["check_library", "--csv"]);
-    let problems: Vec<&str> = report
-        .lines()
-        .filter(|line| !line.trim().is_empty() && !line.starts_with("Vacuuming"))
-        .collect();
-    assert!(
-        problems.is_empty(),
-        "check_library found problems: {problems:?}"
-    );
+    assert_check_library_clean(&root);
 
     // Calibre rebuilds the database from the backups alone; nothing may be lost on the way.
     run_calibredb(&root, &["restore_database", "--really-do-it"]);
@@ -196,6 +190,143 @@ fn calibre_reads_loreforge_changes() {
         calibre_listing(&root),
         books,
         "restored from LoreForge's backups"
+    );
+}
+
+#[test]
+#[ignore = "needs Calibre: set LOREFORGE_CALIBREDB"]
+fn added_books_match_calibre_adds() {
+    let _turn = calibre_turn();
+    let folder = tempfile::tempdir().expect("temp dir");
+    let source = folder.path().join("source.txt");
+    std::fs::write(&source, "It was a dark and stormy night.").expect("write sample book");
+    let by_calibre = folder.path().join("cal");
+    let by_loreforge = folder.path().join("lf");
+    let add_args = |path: &Path| {
+        [
+            "add".to_owned(),
+            "--title".to_owned(),
+            "Dune".to_owned(),
+            "--authors".to_owned(),
+            "Frank Herbert".to_owned(),
+            path.to_str().expect("UTF-8 temp path").to_owned(),
+        ]
+    };
+    let calibre_args = add_args(&source);
+    run_calibredb(
+        &by_calibre,
+        &calibre_args.iter().map(String::as_str).collect::<Vec<_>>(),
+    );
+    // An empty library made by Calibre, so the schema is Calibre's own.
+    run_calibredb(&by_loreforge, &["list"]);
+
+    let mut library = CalibreLibrary::open(&by_loreforge, OpenMode::ReadWrite)
+        .expect("open library")
+        .with_data_dir(folder.path().join("data"));
+    let book = NewBook {
+        title: "Dune".to_owned(),
+        authors: vec!["Frank Herbert".to_owned()],
+        files: vec![source.clone()],
+    };
+    let outcomes = library
+        .add_books(&[book], Duplicates::Skip)
+        .expect("add books");
+    assert!(
+        matches!(outcomes[..], [Ok(AddOutcome::Added(_))]),
+        "{outcomes:?}"
+    );
+    drop(library);
+
+    assert_eq!(stored_rows(&by_loreforge), stored_rows(&by_calibre));
+    let book_folder = by_loreforge.join("Frank Herbert/Dune (1)");
+    assert!(book_folder.join("Dune - Frank Herbert.txt").is_file());
+    assert!(book_folder.join(OPF_FILE).is_file());
+    // The same contents under another title: found by hash, which creates loreforge.db.
+    let renamed = NewBook {
+        title: "Another Title".to_owned(),
+        authors: vec!["Someone Else".to_owned()],
+        files: vec![source.clone()],
+    };
+    let data_folder = folder.path().join("data");
+    let mut library = CalibreLibrary::open(&by_loreforge, OpenMode::ReadWrite)
+        .expect("open library")
+        .with_data_dir(&data_folder);
+    let outcomes = library
+        .add_books(&[renamed], Duplicates::Skip)
+        .expect("add by hash");
+    let sidecar = library
+        .sidecar_path()
+        .expect("library id")
+        .expect("sidecar location");
+    drop(library);
+    assert!(
+        matches!(outcomes[..], [Ok(AddOutcome::Duplicate { .. })]),
+        "{outcomes:?}"
+    );
+    assert!(sidecar.starts_with(&data_folder) && sidecar.is_file());
+    assert!(
+        !by_loreforge.join(SIDECAR_FILE).exists(),
+        "nothing extra in the library"
+    );
+    assert_check_library_clean(&by_loreforge);
+
+    // Calibre agrees it is the same book: its own duplicate check refuses a second copy.
+    let output = run_calibredb(
+        &by_loreforge,
+        &calibre_args.iter().map(String::as_str).collect::<Vec<_>>(),
+    );
+    assert!(
+        !output.contains("Added book ids"),
+        "Calibre added a duplicate: {output}"
+    );
+}
+
+/// The rows an add writes, minus values that differ on every run (times and uuids).
+fn stored_rows(library: &Path) -> Vec<String> {
+    let conn = rusqlite::Connection::open(library.join(DATABASE_FILE)).expect("open database");
+    let queries = [
+        "SELECT id, title, sort, pubdate, series_index, author_sort, path, has_cover FROM books",
+        "SELECT id, name, sort, link FROM authors",
+        "SELECT book, author FROM books_authors_link",
+        "SELECT book, format, uncompressed_size, name FROM data",
+        "SELECT book FROM metadata_dirtied",
+        "SELECT COUNT(*) FROM books_languages_link",
+        "SELECT COUNT(*) FROM identifiers",
+        "SELECT COUNT(*) FROM comments",
+    ];
+    queries
+        .iter()
+        .flat_map(|sql| {
+            let mut statement = conn.prepare(sql).expect("valid query");
+            let columns = statement.column_count();
+            statement
+                .query_map([], |row| {
+                    (0..columns)
+                        .map(|column| {
+                            row.get::<_, rusqlite::types::Value>(column)
+                                .map(|value| format!("{value:?}"))
+                        })
+                        .collect::<rusqlite::Result<Vec<_>>>()
+                        .map(|values| format!("{sql}: {}", values.join(", ")))
+                })
+                .expect("query runs")
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .expect("rows read")
+        })
+        .collect()
+}
+
+/// Fail if Calibre's `check_library` reports any problem.
+fn assert_check_library_clean(library: &Path) {
+    // Problems are printed one CSV line each; the only other output is a progress message.
+    let report = run_calibredb(library, &["check_library", "--csv"]);
+    let problems: Vec<&str> = report
+        .lines()
+        .filter(|line| !line.trim().is_empty() && !line.starts_with("Vacuuming"))
+        .collect();
+    assert!(
+        problems.is_empty(),
+        "check_library found problems: {problems:?}"
     );
 }
 

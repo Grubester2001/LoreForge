@@ -14,12 +14,14 @@
 //! * Changing a title or first author renames the book's folder and files the way Calibre would
 //!   (see [`layout`]).
 
+mod add;
 mod backup;
 mod files;
 pub mod layout;
 mod opf;
 mod read;
 mod relocate;
+mod sidecar;
 mod write;
 
 use std::borrow::Cow;
@@ -32,8 +34,11 @@ use rusqlite::functions::FunctionFlags;
 use rusqlite::{Connection, OpenFlags};
 use thiserror::Error;
 
+pub use self::add::{AddOutcome, DuplicateReason, Duplicates};
 pub use self::backup::{BackupSummary, OPF_FILE};
 use self::files::{LibraryFiles, OsFiles};
+pub use self::sidecar::SIDECAR_FILE;
+use self::sidecar::Sidecar;
 use crate::library::ids::BookId;
 use crate::library::sort::title_sort;
 
@@ -83,6 +88,15 @@ pub enum LibraryError {
         /// The folder in the way.
         path: PathBuf,
     },
+    /// A book to add has no files.
+    #[error("the book has no files to add")]
+    NoFiles,
+    /// `loreforge.db` was written by a newer LoreForge.
+    #[error("loreforge.db has schema version {version}, newer than this LoreForge understands")]
+    SidecarTooNew {
+        /// The version found in the file.
+        version: i32,
+    },
     /// Moving, renaming or writing a file in the library folder failed.
     #[error("file operation in the library folder failed")]
     Io(#[from] std::io::Error),
@@ -99,6 +113,11 @@ pub struct CalibreLibrary {
     /// `Arc<dyn Trait>`: a shared pointer to any type implementing the trait (here the real file
     /// system, or an in-memory fake in tests), chosen at runtime.
     files: Arc<dyn LibraryFiles>,
+    /// LoreForge's own data (`loreforge.db`, see [`sidecar`]), opened on first use so that reading
+    /// a library never creates it.
+    sidecar: Option<Sidecar>,
+    /// Replaces the per-user data folder when set (see [`Self::with_data_dir`]).
+    data_dir: Option<PathBuf>,
     mode: OpenMode,
     schema_version: i32,
 }
@@ -179,6 +198,8 @@ impl CalibreLibrary {
             root,
             conn,
             files,
+            sidecar: None,
+            data_dir: None,
             mode,
             schema_version,
         })
