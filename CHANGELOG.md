@@ -134,6 +134,16 @@ All notable changes to LoreForge are recorded here. The format follows
   styled title page takes about 26 ms. The `render` feature of `loreforge-formats`, on by
   default, includes the engine (about 18 MB of the release binary); without it such books have
   no cover, as before.
+- The reader opens PDFs and comics (CBZ, CBR, CB7) too, a page at a time: each page is drawn
+  to the window's width, scrolled down, and turned with Page Down and Page Up at either end, or
+  Previous and Next page (or Left and Right). A book in several formats opens in the first of
+  EPUB, PDF, CBZ, CBR and CB7. In `loreforge-formats`, the `paged::PagedBook` trait draws a
+  book's fixed pages at a given width: `pdf::Document` draws PDF pages with `hayro` (the
+  pure-Rust renderer that already drew PDF covers, so no C library and no licence change), and
+  `comic::Comic` decodes comic pages in Calibre's natural name order and scales them with
+  `fast_image_resize` on several threads. A 1000-pixel-wide page of a real PDF draws in 4 to
+  14 ms; a scanned 1988 by 3056 comic page in about 18 ms (70 ms with the `image` crate's
+  scaling).
 - E-book reader (Phase 4 has started): "Read" in the book details panel, or `V` as in Calibre,
   opens the selected book's EPUB in a window of its own. Each chapter is laid out to fit the
   window by the same HTML and CSS engine that draws title pages, and scrolled through: scroll
@@ -354,6 +364,8 @@ All notable changes to LoreForge are recorded here. The format follows
 
 ### Changed
 
+- PDF covers of pages more than 65,532 pixels long are shrunk to that length: the rasterizer
+  panics when drawing at the edge of a 65,535-pixel picture.
 - Rendered pages are rasterized on several threads (Vello's `multithreading` feature): a page of
   text draws about a third faster, and a title-page cover takes about 23 ms instead of 26 ms.
 - Covers are saved as JPEG with the `jpeg-encoder` crate, which uses vector instructions where

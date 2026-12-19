@@ -7,6 +7,7 @@ use loreforge_core::library::model::Rating;
 
 use super::*;
 use crate::Series;
+use crate::paged::PagedBook as _;
 
 // The RAR builder shared with the Calibre comparison tests.
 #[path = "../../tests/common/rar.rs"]
@@ -259,6 +260,89 @@ fn cb7_covers_are_the_first_image_in_the_archive() -> Result<(), FormatError> {
     assert!(matches!(
         read_cover(&path),
         Err(FormatError::Archive { format: "CB7", .. })
+    ));
+    Ok(())
+}
+
+/// A PNG `width` by `height` pixels of one `colour`.
+fn png(width: u32, height: u32, colour: [u8; 3]) -> Vec<u8> {
+    let mut data = Cursor::new(Vec::new());
+    image::RgbImage::from_pixel(width, height, image::Rgb(colour))
+        .write_to(&mut data, image::ImageFormat::Png)
+        .expect("encode a PNG");
+    data.into_inner()
+}
+
+/// The pages of a comic in reading order, each told by its colour's red value, drawn 10 pixels
+/// wide, with their heights.
+fn read_pages(comic: &mut Comic) -> Result<Vec<(u8, u32)>, FormatError> {
+    (0..comic.page_count())
+        .map(|index| {
+            let page = comic.draw_page(index, 10)?;
+            Ok((page.get_pixel(0, 0).0[0], page.height()))
+        })
+        .collect()
+}
+
+#[test]
+fn comics_are_read_in_natural_page_order_from_every_archive() -> Result<(), FormatError> {
+    let (one, two, ten) = (
+        png(20, 40, [1, 0, 0]),
+        png(20, 20, [2, 0, 0]),
+        png(5, 5, [10, 0, 0]),
+    );
+    let files: [(&str, &[u8]); 5] = [
+        ("page10.png", &ten),
+        ("notes.txt", b"text"),
+        ("__MACOSX/._page1.png", b"resource"),
+        ("Page2.PNG", &two),
+        ("page1.png", &one),
+    ];
+    // Each page is 10 pixels wide, keeping its shape.
+    let expected = [(1, 20), (2, 10), (10, 10)];
+    let folder = tempfile::tempdir()?;
+
+    let path = folder.path().join("issue.cbz");
+    let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
+    for (name, data) in files {
+        writer
+            .start_file(name, SimpleFileOptions::default())
+            .expect("entry");
+        writer.write_all(data).expect("data");
+    }
+    std::fs::write(&path, writer.finish().expect("archive").into_inner())?;
+    assert_eq!(read_pages(&mut Comic::open(&path)?)?, expected, "CBZ");
+
+    let path = folder.path().join("issue.cbr");
+    std::fs::write(&path, cbr(&files))?;
+    assert_eq!(read_pages(&mut Comic::open(&path)?)?, expected, "CBR");
+
+    let path = folder.path().join("issue.cb7");
+    let entries: Vec<(&str, Option<&[u8]>)> = files
+        .iter()
+        .map(|&(name, data)| (name, Some(data)))
+        .collect();
+    std::fs::write(&path, cb7(&entries))?;
+    assert_eq!(read_pages(&mut Comic::open(&path)?)?, expected, "CB7");
+    Ok(())
+}
+
+#[test]
+fn missing_and_undecodable_comic_pages_are_reported() -> Result<(), FormatError> {
+    let folder = tempfile::tempdir()?;
+    let path = folder.path().join("issue.cbz");
+    // `cbz` holds two pages whose data is not a picture.
+    std::fs::write(&path, cbz(b""))?;
+    let mut comic = Comic::open(&path)?;
+
+    assert_eq!(comic.page_count(), 2);
+    assert!(matches!(comic.draw_page(0, 10), Err(FormatError::Image(_))));
+    assert!(matches!(
+        comic.draw_page(2, 10),
+        Err(FormatError::Invalid {
+            format: "comic",
+            ..
+        })
     ));
     Ok(())
 }

@@ -30,6 +30,7 @@ use loreforge_core::library::import::FileNamePattern;
 use loreforge_formats::ReadContext;
 use loreforge_formats::cover::generate::CoverDesign;
 use loreforge_formats::opf::{read_metadata, write_metadata};
+use loreforge_formats::paged::PagedBook as _;
 use loreforge_formats::thumbnail::ThumbnailCache;
 use loreforge_formats::{BookMetadata, comic, docx, epub, extz, fb2, html, import, mobi, pdf, txt};
 use zip::write::SimpleFileOptions;
@@ -38,6 +39,9 @@ use zip::{CompressionMethod, ZipWriter};
 // The MOBI builder shared with the tests.
 #[path = "../tests/common/mobi.rs"]
 mod mobi_builder;
+// The PDF builder shared with the tests.
+#[path = "../tests/common/pdf.rs"]
+mod pdf_builder;
 // The RAR builder shared with the tests; the benchmarks use only part of it.
 #[allow(dead_code)]
 #[path = "../tests/common/rar.rs"]
@@ -256,6 +260,27 @@ fn pdf_benchmarks(criterion: &mut Criterion) {
     criterion.bench_function("pdf_read_cover_20mb", |bench| {
         bench.iter(|| pdf::read_cover(black_box(&original)));
     });
+    // A US Letter page of 2,000 small filled squares in a grid of grey levels, drawn 1000 pixels
+    // wide as the reader draws it.
+    let mut squares = String::new();
+    for index in 0..2000 {
+        let (column, row) = (index % 40, index / 40);
+        let grey = f64::from(index % 10) / 10.0;
+        let _ = write!(
+            squares,
+            "{grey} g {} {} 12 12 re f ",
+            20 + column * 14,
+            40 + row * 14
+        );
+    }
+    let mut document = pdf::Document::from_bytes(pdf_builder::one_page_pdf(
+        "/MediaBox [0 0 612 792]",
+        &squares,
+    ))
+    .expect("readable PDF");
+    criterion.bench_function("pdf_draw_page", |bench| {
+        bench.iter(|| document.draw_page(0, black_box(1000)).expect("draw"));
+    });
     criterion.bench_function("pdf_write_metadata_20mb", |bench| {
         // Each write appends to the file, so every iteration starts from a fresh copy.
         bench.iter_batched(
@@ -337,6 +362,19 @@ fn comic_benchmarks(criterion: &mut Criterion) {
     });
     criterion.bench_function("comic_read_cover_20mb", |bench| {
         bench.iter(|| comic::read_cover(black_box(&path)));
+    });
+
+    // A page as a scanner makes it, 1988 by 3056 pixels, drawn 1000 pixels wide as the reader
+    // draws it.
+    let scanned = folder.path().join("scanned.cbz");
+    let mut writer = ZipWriter::new(std::fs::File::create(&scanned).expect("create CBZ"));
+    let stored = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+    writer.start_file("001.jpg", stored).expect("page");
+    writer.write_all(&jpeg(1988, 3056)).expect("page data");
+    writer.finish().expect("finish CBZ");
+    let mut opened = comic::Comic::open(&scanned).expect("readable CBZ");
+    criterion.bench_function("comic_draw_page", |bench| {
+        bench.iter(|| opened.draw_page(0, black_box(1000)).expect("draw"));
     });
 
     // The same pages as a stored RAR 5 archive (a CBR), in reverse name order so the cover is

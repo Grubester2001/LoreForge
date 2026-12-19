@@ -97,7 +97,7 @@ fn first_page<'a>(names: impl Iterator<Item = &'a str>) -> Option<usize> {
 
 /// Whether `name` is a page Calibre would take from a CBZ or CBR: an image extension, outside
 /// `__MACOSX/`.
-fn is_page(name: &str) -> bool {
+pub(super) fn is_page(name: &str) -> bool {
     !name.is_empty() && !name.starts_with("__MACOSX/") && has_page_extension(name)
 }
 
@@ -115,7 +115,7 @@ fn has_page_extension(name: &str) -> bool {
 /// Calibre's order of page names: by the part before the last dot, then by the extension, each
 /// compared naturally (see [`natural_order`]). A name without a dot, or that is only an
 /// extension (`.jpg`), counts as a stem without an extension.
-fn page_order(left: &str, right: &str) -> Ordering {
+pub(super) fn page_order(left: &str, right: &str) -> Ordering {
     let split = |name: &str| -> (String, String) {
         match name.rsplit_once('.') {
             Some(("", extension)) if !extension.is_empty() => (extension.to_owned(), String::new()),

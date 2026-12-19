@@ -247,7 +247,8 @@ impl LoreForgeApp {
         }
     }
 
-    /// Open the selected book's EPUB in the reader, replacing any book already open there.
+    /// Open the selected book in the reader (in the format it prefers, see
+    /// [`crate::reader::readable_format`]), replacing any book already open there.
     fn read_selected(&mut self, ctx: &egui::Context) {
         let LibraryState::Open(loaded) = &self.library else {
             return;
@@ -255,7 +256,9 @@ impl LoreForgeApp {
         let Some((_, book)) = self.book_list.selected_book(&loaded.books) else {
             return;
         };
-        let Some(path) = loaded.library.file_path(book, "epub") else {
+        let Some(path) = crate::reader::readable_format(book)
+            .and_then(|format| loaded.library.file_path(book, format))
+        else {
             return;
         };
         match Reader::open(path, &book.title, ctx) {

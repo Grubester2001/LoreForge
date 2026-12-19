@@ -29,6 +29,7 @@ pub mod import;
 mod metadata;
 pub mod mobi;
 pub mod opf;
+pub mod paged;
 pub mod pdf;
 #[cfg(feature = "render")]
 pub mod render;

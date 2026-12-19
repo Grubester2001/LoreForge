@@ -5,6 +5,7 @@ use std::fmt::Write as _;
 use std::io::Write;
 use std::time::{Duration, Instant};
 
+use eframe::egui::vec2;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use zip::write::SimpleFileOptions;
@@ -66,11 +67,16 @@ fn harness(chapters: &[&str], theme: Theme) -> (tempfile::TempDir, Harness<'stat
     let folder = tempfile::tempdir().expect("a temporary folder");
     let path = folder.path().join("book.epub");
     write_epub(&path, chapters);
+    (folder, harness_for(path, theme))
+}
+
+/// A harness showing a reader for the book at `path`, in `theme`, 800 by 900 points.
+fn harness_for(path: PathBuf, theme: Theme) -> Harness<'static, Reader> {
     // The harness makes its own context, so the worker wakes this one instead; `settle` draws
     // frames until the page arrives, so nothing waits on the wake-up.
     let ctx = egui::Context::default();
     let reader = Reader::open(path, "A Book", &ctx).expect("start the reader");
-    let harness = Harness::builder()
+    Harness::builder()
         .with_size(vec2(800.0, 900.0))
         .build_ui_state(
             move |ui, reader: &mut Reader| {
@@ -78,8 +84,22 @@ fn harness(chapters: &[&str], theme: Theme) -> (tempfile::TempDir, Harness<'stat
                 reader.show(ui.ctx());
             },
             reader,
-        );
-    (folder, harness)
+        )
+}
+
+/// Write a CBZ at `path` with a grey PNG page of each `(width, height)` of `pages`.
+fn write_cbz(path: &std::path::Path, pages: &[(u32, u32)]) {
+    let mut zip = zip::ZipWriter::new(std::fs::File::create(path).expect("create the CBZ"));
+    for (index, &(width, height)) in pages.iter().enumerate() {
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbImage::from_pixel(width, height, image::Rgb([128, 128, 128]))
+            .write_to(&mut png, image::ImageFormat::Png)
+            .expect("encode a page");
+        zip.start_file(format!("page{index}.png"), SimpleFileOptions::default())
+            .expect("start a page");
+        zip.write_all(png.get_ref()).expect("write a page");
+    }
+    zip.finish().expect("finish the CBZ");
 }
 
 /// Step `harness` until the latest view asked for is drawn, failing after a few seconds.
@@ -91,7 +111,7 @@ fn settle(harness: &mut Harness<'_, Reader>) {
         let drawn = reader.error.is_some()
             || reader.shown().is_some_and(|shown| {
                 reader.requested.as_ref().is_some_and(|view| {
-                    shown.chapter == view.chapter
+                    shown.section == view.section
                         && shown.window == view.window
                         && match view.scroll {
                             Scroll::Offset(offset) => {
@@ -116,7 +136,7 @@ fn settle(harness: &mut Harness<'_, Reader>) {
 /// The reader's (chapter, scroll offset in device pixels) as last drawn.
 fn drawn(harness: &Harness<'_, Reader>) -> (usize, u32) {
     let shown = harness.state().shown().expect("a page was drawn");
-    (shown.chapter, shown.scroll)
+    (shown.section, shown.scroll)
 }
 
 /// Press `key` in the reader's window and wait for the result.
@@ -131,7 +151,7 @@ fn the_first_chapter_opens_at_the_top() {
 
     settle(&mut harness);
 
-    assert_eq!(harness.state().chapters, Some(2));
+    assert_eq!(harness.state().sections, Some((2, Layout::Flowing)));
     assert_eq!(drawn(&harness), (0, 0));
     harness.get_by_label("Chapter 1 of 2");
     harness.get_by_label("Book page");
@@ -237,6 +257,51 @@ fn the_reader_draws_in_every_theme() {
         settle(&mut harness);
         assert_eq!(drawn(&harness), (0, 0), "{theme:?}");
     }
+}
+
+#[test]
+fn comic_pages_are_drawn_to_the_windows_width_and_turned() {
+    let folder = tempfile::tempdir().expect("a temporary folder");
+    let path = folder.path().join("issue.cbz");
+    // A tall page, then a wide one.
+    write_cbz(&path, &[(100, 300), (200, 50)]);
+    let mut harness = harness_for(path, Theme::Dark);
+    settle(&mut harness);
+
+    assert_eq!(harness.state().sections, Some((2, Layout::Fixed)));
+    harness.get_by_label("Page 1 of 2");
+    assert!(
+        harness.query_by_label("Larger text").is_none(),
+        "fixed pages have no text size"
+    );
+    let shown = harness.state().shown().expect("drawn");
+    assert_eq!(
+        shown.height,
+        shown.window.width * 3,
+        "the page keeps its shape"
+    );
+
+    press(&mut harness, Key::End);
+    press(&mut harness, Key::PageDown);
+    assert_eq!(
+        drawn(&harness),
+        (1, 0),
+        "a page turn at the end shows the next page"
+    );
+    let shown = harness.state().shown().expect("drawn");
+    // A quarter of the width, rounded to the nearest pixel.
+    assert_eq!(shown.height, (shown.window.width + 2) / 4);
+    assert_eq!(
+        picture_height(&harness),
+        shown.height,
+        "a short page is drawn only as tall as it is"
+    );
+}
+
+/// The height in pixels of the picture shown.
+fn picture_height(harness: &Harness<'_, Reader>) -> u32 {
+    let page = harness.state().page.as_ref().expect("drawn");
+    u32::try_from(page.texture.resolution()[1]).expect("a picture's height fits in u32")
 }
 
 #[test]

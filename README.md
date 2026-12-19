@@ -24,8 +24,8 @@ in a sortable, searchable table or a grid of covers, both smooth at 100,000 book
 browser of its authors, series, tags and more; the selected book's details show alongside, and
 its metadata can be edited. Books are added as background jobs listed in a jobs panel.
 Preferences persist between runs, and the main actions have keyboard shortcuts. Phase 4 (e-book
-viewer) has started: EPUBs open in a reader window that lays out each chapter with a built-in
-HTML and CSS engine and scrolls through the book. The roadmap and checklist live in the shared LoreForge Roadmap & Checklist document.
+viewer) has started: EPUBs, PDFs and comics open in a reader window, which lays out each EPUB
+chapter with a built-in HTML and CSS engine and draws PDF and comic pages to the window's width. The roadmap and checklist live in the shared LoreForge Roadmap & Checklist document.
 
 ## Platforms
 
@@ -57,9 +57,10 @@ cargo build --release -p loreforge-gui # optimized binary: target/release/lorefo
 
 - **Themes:** View menu: Dark (default), Light, Dark Blue, Gray.
 - **Zoom:** Ctrl + scroll wheel, or Ctrl +, Ctrl - and Ctrl 0 to reset.
-- **Reading:** select a book with an EPUB and press `V` (or "Read" in the details panel). In
-  the reader, scroll or use Page Down, Space and Page Up to move through the book, Left and Right
-  for the previous and next chapter, and Home and End for the start and end of a chapter.
+- **Reading:** select a book with an EPUB, PDF, CBZ, CBR or CB7 and press `V` (or "Read" in the
+  details panel). In the reader, scroll or use Page Down, Space and Page Up to move through the
+  book, Left and Right for the previous and next chapter (or page), and Home and End for the
+  start and end of a chapter.
 - **Shortcuts:** `A` adds books, `E` edits the selected book, `V` reads it, Ctrl+F searches,
   Ctrl+G switches between the table and the cover grid, Ctrl+J shows the jobs panel and Ctrl+O
   opens a library.

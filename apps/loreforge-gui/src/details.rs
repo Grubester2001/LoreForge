@@ -34,7 +34,8 @@ pub enum Request {
 ///
 /// # Returns
 ///
-/// What a button asked for, if one was clicked. "Read" is offered only for books with an EPUB.
+/// What a button asked for, if one was clicked. "Read" is offered only for books in a format
+/// the reader shows (see [`crate::reader::readable_format`]).
 pub fn show(
     ui: &mut Ui,
     loaded: &LoadedLibrary,
@@ -44,10 +45,7 @@ pub fn show(
 ) -> Option<Request> {
     let request = ui
         .horizontal(|ui| {
-            let readable = book
-                .files
-                .iter()
-                .any(|file| file.format.eq_ignore_ascii_case("epub"));
+            let readable = crate::reader::readable_format(book).is_some();
             let read = ui
                 .add_enabled(readable, egui::Button::new("Read"))
                 .clicked();
@@ -188,7 +186,7 @@ mod tests {
         assert_eq!(harness.state().2, Some(Request::Edit));
         assert!(
             harness.get_by_label("Read").accesskit_node().is_disabled(),
-            "a book without an EPUB cannot be read"
+            "a book with only a text file cannot be read"
         );
     }
 }

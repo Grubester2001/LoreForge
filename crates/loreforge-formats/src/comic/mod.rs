@@ -16,6 +16,7 @@
 
 mod cover;
 mod info;
+mod pages;
 mod rar;
 mod zip;
 
@@ -25,6 +26,7 @@ use std::path::Path;
 
 use jiff::Timestamp;
 
+pub use self::pages::Comic;
 use crate::cover::Cover;
 use crate::{BookMetadata, FormatError};
 

@@ -1,11 +1,14 @@
-//! The e-book reader: a window showing an EPUB's pages, laid out to fit it and scrolled through
-//! a chapter at a time, like Calibre's viewer in flow mode.
+//! The e-book reader: a window showing a book a section at a time and scrolling through it. An
+//! EPUB's sections are laid out to fit the window, like Calibre's viewer in flow mode; the pages
+//! of a PDF or comic are drawn to the window's width.
 //!
 //! Laying out and drawing pages takes milliseconds to tens of milliseconds, too long for the
-//! frame loop, so a worker thread owns the open book and does both. The window sends it what it
-//! wants to see (a chapter, a scroll position, the window's size) and shows the latest picture it
+//! frame loop, so a worker thread (see [`worker`]) owns the open book and does both. The window sends it what it
+//! wants to see (a section, a scroll position, the window's size) and shows the latest picture it
 //! sends back, shifted to the wanted position until the next one arrives, so scrolling stays
 //! smooth.
+
+mod worker;
 
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
@@ -13,11 +16,12 @@ use std::thread;
 
 use eframe::egui::{
     self, Color32, ColorImage, Key, Rect, Sense, TextureHandle, TextureOptions, Ui,
-    ViewportBuilder, ViewportId, pos2, vec2,
+    ViewportBuilder, ViewportId, pos2,
 };
-use image::RgbImage;
-use loreforge_formats::epub::Book;
-use loreforge_formats::render::{LaidOutPage, Window};
+use loreforge_core::library::model::Book;
+use loreforge_formats::render::Window;
+
+use self::worker::{Channels, Drawn, Layout, Reply, Scroll, View};
 
 /// How far one line of the scroll wheel or an arrow key moves, in points.
 const LINE_STEP: f32 = 40.0;
@@ -25,125 +29,21 @@ const LINE_STEP: f32 = 40.0;
 const PAGE_OVERLAP: f32 = 0.1;
 /// Smallest and largest text size, as a multiple of the default.
 const TEXT_SCALES: (f32, f32) = (0.5, 3.0);
+/// The formats the reader opens, in the order it prefers them when a book has several.
+const READABLE_FORMATS: [&str; 5] = ["EPUB", "PDF", "CBZ", "CBR", "CB7"];
 
-/// Where in a chapter to show.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Scroll {
-    /// This many device pixels from the top.
-    Offset(u32),
-    /// The end, as when turning back from the next chapter.
-    End,
-}
-
-/// What the window wants the worker to draw.
-#[derive(Debug, Clone, PartialEq)]
-struct View {
-    /// Position in the spine.
-    chapter: usize,
-    /// Where in the chapter.
-    scroll: Scroll,
-    /// The window's size and scale.
-    window: Window,
-}
-
-/// What the worker sends back.
-#[derive(Debug)]
-enum Reply {
-    /// The book is open, with this many chapters.
-    Opened { chapters: usize },
-    /// A view was drawn.
-    Drawn(Drawn),
-    /// The book or a chapter could not be read.
-    Failed(String),
-}
-
-/// A drawn view.
-#[derive(Debug)]
-struct Drawn {
-    /// Position in the spine.
-    chapter: usize,
-    /// Where it was drawn from, in device pixels from the chapter's top.
-    scroll: u32,
-    /// The chapter's height in device pixels.
-    height: u32,
-    /// The window it was drawn for.
-    window: Window,
-    /// The picture.
-    picture: RgbImage,
-}
-
-/// The worker's ends of its channels to the window.
-struct WorkerChannels {
-    /// The views the window asks for.
-    views: Receiver<View>,
-    /// Where the replies go.
-    replies: Sender<Reply>,
-    /// The window's context, asked to redraw when a reply is sent.
-    ctx: egui::Context,
-}
-
-impl WorkerChannels {
-    /// Send `reply` and wake the window to show it. Returns `false` once the window is gone.
-    fn send(&self, reply: Reply) -> bool {
-        let sent = self.replies.send(reply).is_ok();
-        self.ctx.request_repaint();
-        sent
-    }
-}
-
-/// Open the EPUB at `path` and draw the views the window asks for, until it closes its end of
-/// either channel.
-fn work(path: &std::path::Path, channels: &WorkerChannels) {
-    let mut book = match Book::open(path) {
-        Ok(book) => book,
-        Err(error) => {
-            channels.send(Reply::Failed(error.to_string()));
-            return;
-        }
-    };
-    if !channels.send(Reply::Opened {
-        chapters: book.spine().len(),
-    }) {
-        return;
-    }
-    let mut current: Option<(usize, LaidOutPage)> = None;
-    // `recv` waits for the next view; the window closing its end ends the loop.
-    while let Ok(mut view) = channels.views.recv() {
-        // Only the latest view matters: skip any the window sent while this one was drawn.
-        while let Ok(later) = channels.views.try_recv() {
-            view = later;
-        }
-        let page = match current.take() {
-            Some((chapter, mut page)) if chapter == view.chapter => {
-                page.resize(view.window);
-                Ok(page)
-            }
-            _ => book.lay_out(view.chapter, view.window),
-        };
-        let reply = match page {
-            Ok(mut page) => {
-                let height = page.content_height();
-                let bottom = height.saturating_sub(view.window.height);
-                let scroll = match view.scroll {
-                    Scroll::Offset(offset) => offset.min(bottom),
-                    Scroll::End => bottom,
-                };
-                let picture = page.draw(scroll);
-                current = Some((view.chapter, page));
-                Reply::Drawn(Drawn {
-                    chapter: view.chapter,
-                    scroll,
-                    height,
-                    window: view.window,
-                    picture,
-                })
-            }
-            Err(error) => Reply::Failed(error.to_string()),
-        };
-        if !channels.send(reply) {
-            return;
-        }
-    }
+/// The format the reader would open `book` in, if it has one the reader can show.
+///
+/// # Arguments
+///
+/// * `book` - A book from the library.
+#[must_use]
+pub fn readable_format(book: &Book) -> Option<&'static str> {
+    READABLE_FORMATS.into_iter().find(|format| {
+        book.files
+            .iter()
+            .any(|file| file.format.eq_ignore_ascii_case(format))
+    })
 }
 
 /// The reader window for one book.
@@ -157,11 +57,11 @@ pub struct Reader {
     views: Sender<View>,
     /// Receives the worker's replies.
     replies: Receiver<Reply>,
-    /// How many chapters the book has, once it is open.
-    chapters: Option<usize>,
-    /// The chapter shown.
-    chapter: usize,
-    /// Where in the chapter, as last asked for.
+    /// How many sections the book has and how they are shaped, once it is open.
+    sections: Option<(usize, Layout)>,
+    /// The section shown.
+    section: usize,
+    /// Where in the section, as last asked for.
     scroll: Scroll,
     /// The text size, as a multiple of the default.
     text_scale: f32,
@@ -197,21 +97,21 @@ impl std::fmt::Debug for Page {
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Shown {
     /// Position in the spine.
-    chapter: usize,
+    section: usize,
     /// Where it was drawn from, in device pixels.
     scroll: u32,
-    /// The chapter's height in device pixels.
+    /// The section's height in device pixels.
     height: u32,
     /// The window it was drawn for.
     window: Window,
 }
 
 impl Reader {
-    /// A reader for the EPUB at `path`, opening it on a worker thread.
+    /// A reader for the book at `path`, opening it on a worker thread.
     ///
     /// # Arguments
     ///
-    /// * `path` - The EPUB file.
+    /// * `path` - The book file: an EPUB, PDF, CBZ, CBR or CB7, told by its extension.
     /// * `title` - The book's title, shown in the window's title bar.
     /// * `ctx` - The application's egui context, redrawn whenever a page is ready.
     ///
@@ -221,7 +121,7 @@ impl Reader {
     pub fn open(path: PathBuf, title: &str, ctx: &egui::Context) -> std::io::Result<Self> {
         let (views, worker_views) = channel();
         let (worker_replies, replies) = channel();
-        let channels = WorkerChannels {
+        let channels = Channels {
             views: worker_views,
             replies: worker_replies,
             ctx: ctx.clone(),
@@ -229,14 +129,14 @@ impl Reader {
         // `move` hands `path` and `channels` to the new thread, which owns them from then on.
         thread::Builder::new()
             .name("reader".to_owned())
-            .spawn(move || work(&path, &channels))?;
+            .spawn(move || worker::work(&path, &channels))?;
         Ok(Self {
             title: title.to_owned(),
             viewport: ViewportId::from_hash_of(("reader", title)),
             views,
             replies,
-            chapters: None,
-            chapter: 0,
+            sections: None,
+            section: 0,
             scroll: Scroll::Offset(0),
             text_scale: 1.0,
             page: None,
@@ -250,6 +150,11 @@ impl Reader {
     #[must_use]
     pub fn is_open(&self) -> bool {
         self.open
+    }
+
+    /// How the book's sections are shaped, once it is open.
+    fn layout(&self) -> Option<Layout> {
+        self.sections.map(|(_, layout)| layout)
     }
 
     /// What the latest picture shows, if one has arrived.
@@ -271,8 +176,13 @@ impl Reader {
                 self.open = false;
             }
             egui::Panel::top("reader_toolbar").show(ui, |ui| self.toolbar(ui));
+            // Fixed pages may not fill the window; what is left is the theme's backdrop.
+            let fill = match self.layout() {
+                Some(Layout::Fixed) => ui.visuals().extreme_bg_color,
+                Some(Layout::Flowing) | None => Color32::WHITE,
+            };
             egui::CentralPanel::default()
-                .frame(egui::Frame::NONE.fill(Color32::WHITE))
+                .frame(egui::Frame::NONE.fill(fill))
                 .show(ui, |ui| self.page_area(ui));
         });
     }
@@ -280,31 +190,35 @@ impl Reader {
     /// The row of controls above the page.
     fn toolbar(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
-            let chapters = self.chapters.unwrap_or(0);
-            if ui
-                .add_enabled(self.chapter > 0, egui::Button::new("Previous chapter"))
-                .clicked()
-            {
-                self.go_to_chapter(self.chapter - 1, Scroll::Offset(0));
+            let (sections, layout) = self.sections.unwrap_or((0, Layout::Flowing));
+            let noun = match layout {
+                Layout::Flowing => "chapter",
+                Layout::Fixed => "page",
+            };
+            let previous = egui::Button::new(format!("Previous {noun}"));
+            if ui.add_enabled(self.section > 0, previous).clicked() {
+                self.previous_section(Scroll::Offset(0));
             }
-            if ui
-                .add_enabled(
-                    self.chapter + 1 < chapters,
-                    egui::Button::new("Next chapter"),
-                )
-                .clicked()
-            {
-                self.go_to_chapter(self.chapter + 1, Scroll::Offset(0));
+            let next = egui::Button::new(format!("Next {noun}"));
+            if ui.add_enabled(self.section + 1 < sections, next).clicked() {
+                self.next_section();
             }
-            if chapters > 0 {
-                ui.label(format!("Chapter {} of {chapters}", self.chapter + 1));
+            if sections > 0 {
+                let noun = match layout {
+                    Layout::Flowing => "Chapter",
+                    Layout::Fixed => "Page",
+                };
+                ui.label(format!("{noun} {} of {sections}", self.section + 1));
             }
-            ui.separator();
-            if ui.button("Smaller text").clicked() {
-                self.set_text_scale(self.text_scale / 1.1);
-            }
-            if ui.button("Larger text").clicked() {
-                self.set_text_scale(self.text_scale * 1.1);
+            // Only flowing text can be made larger; fixed pages are drawn as they are.
+            if layout == Layout::Flowing {
+                ui.separator();
+                if ui.button("Smaller text").clicked() {
+                    self.set_text_scale(self.text_scale / 1.1);
+                }
+                if ui.button("Larger text").clicked() {
+                    self.set_text_scale(self.text_scale * 1.1);
+                }
             }
             ui.separator();
             if ui.button("Close").clicked() {
@@ -330,7 +244,7 @@ impl Reader {
             return;
         }
         self.handle_input(ui, &response, window);
-        if self.chapters.is_some() {
+        if self.sections.is_some() {
             self.request(window);
         }
         self.paint(ui, rect, window);
@@ -341,10 +255,12 @@ impl Reader {
     fn receive(&mut self, ctx: &egui::Context) {
         loop {
             match self.replies.try_recv() {
-                Ok(Reply::Opened { chapters }) => self.chapters = Some(chapters),
+                Ok(Reply::Opened { sections, layout }) => {
+                    self.sections = Some((sections, layout));
+                }
                 Ok(Reply::Drawn(drawn)) => {
                     let Drawn {
-                        chapter,
+                        section,
                         scroll,
                         height,
                         window,
@@ -353,14 +269,14 @@ impl Reader {
                     let size = [picture.width() as usize, picture.height() as usize];
                     let image = ColorImage::from_rgb(size, picture.as_raw());
                     let shown = Shown {
-                        chapter,
+                        section,
                         scroll,
                         height,
                         window,
                     };
                     // The worker settles "the end" into an offset; keep it so later moves are
                     // relative to where the reader really is.
-                    if chapter == self.chapter && self.scroll == Scroll::End {
+                    if section == self.section && self.scroll == Scroll::End {
                         self.scroll = Scroll::Offset(scroll);
                         self.requested = None;
                     }
@@ -398,13 +314,13 @@ impl Reader {
             .filter(|(key, _)| input.key_pressed(*key))
             .map(|(_, step)| *step)
             .sum::<f32>();
-            let chapter_keys = (
+            let section_keys = (
                 input.key_pressed(Key::ArrowRight),
                 input.key_pressed(Key::ArrowLeft),
                 input.key_pressed(Key::Home),
                 input.key_pressed(Key::End),
             );
-            (input.smooth_scroll_delta.y, (keys, chapter_keys))
+            (input.smooth_scroll_delta.y, (keys, section_keys))
         });
         let (steps, (next, previous, home, end)) = keys;
         // Wheel deltas are in points, downwards negative.
@@ -414,9 +330,9 @@ impl Reader {
             0.0
         };
         if next {
-            self.next_chapter();
+            self.next_section();
         } else if previous {
-            self.previous_chapter(Scroll::Offset(0));
+            self.previous_section(Scroll::Offset(0));
         } else if home {
             self.scroll = Scroll::Offset(0);
         } else if end {
@@ -426,10 +342,10 @@ impl Reader {
         }
     }
 
-    /// Scroll by `delta` device pixels, turning to the next or previous chapter when a page turn
+    /// Scroll by `delta` device pixels, turning to the next or previous section when a page turn
     /// (a step of at least `page_step`) goes past either end.
     fn scroll_by(&mut self, delta: f32, page_step: f32, window: Window) {
-        let Some(shown) = self.shown().filter(|shown| shown.chapter == self.chapter) else {
+        let Some(shown) = self.shown().filter(|shown| shown.section == self.section) else {
             return;
         };
         let bottom = shown.height.saturating_sub(window.height);
@@ -439,11 +355,11 @@ impl Reader {
         };
         let turns_page = delta.abs() >= page_step;
         if turns_page && delta > 0.0 && current >= bottom {
-            self.next_chapter();
+            self.next_section();
             return;
         }
         if turns_page && delta < 0.0 && current == 0 {
-            self.previous_chapter(Scroll::End);
+            self.previous_section(Scroll::End);
             return;
         }
         // Pixel offsets are far below f32's exact range and kept non-negative.
@@ -457,26 +373,26 @@ impl Reader {
         self.scroll = Scroll::Offset(target);
     }
 
-    /// Turn to the next chapter, if there is one.
-    fn next_chapter(&mut self) {
+    /// Turn to the next section, if there is one.
+    fn next_section(&mut self) {
         if self
-            .chapters
-            .is_some_and(|chapters| self.chapter + 1 < chapters)
+            .sections
+            .is_some_and(|(sections, _)| self.section + 1 < sections)
         {
-            self.go_to_chapter(self.chapter + 1, Scroll::Offset(0));
+            self.go_to_section(self.section + 1, Scroll::Offset(0));
         }
     }
 
-    /// Turn back to the previous chapter at `scroll`, if there is one.
-    fn previous_chapter(&mut self, scroll: Scroll) {
-        if self.chapter > 0 {
-            self.go_to_chapter(self.chapter - 1, scroll);
+    /// Turn back to the previous section at `scroll`, if there is one.
+    fn previous_section(&mut self, scroll: Scroll) {
+        if self.section > 0 {
+            self.go_to_section(self.section - 1, scroll);
         }
     }
 
-    /// Show `chapter` at `scroll`.
-    fn go_to_chapter(&mut self, chapter: usize, scroll: Scroll) {
-        self.chapter = chapter;
+    /// Show `section` at `scroll`.
+    fn go_to_section(&mut self, section: usize, scroll: Scroll) {
+        self.section = section;
         self.scroll = scroll;
     }
 
@@ -488,7 +404,7 @@ impl Reader {
     /// Ask the worker for the current view, if it differs from the last one asked for.
     fn request(&mut self, window: Window) {
         let view = View {
-            chapter: self.chapter,
+            section: self.section,
             scroll: self.scroll.clone(),
             window,
         };
@@ -514,20 +430,16 @@ impl Reader {
         };
         let pixels_per_point = ui.ctx().pixels_per_point();
         let wanted = match self.scroll {
-            Scroll::Offset(offset) if shown.chapter == self.chapter => {
+            Scroll::Offset(offset) if shown.section == self.section => {
                 offset.min(shown.height.saturating_sub(window.height))
             }
-            // A new chapter is being laid out: the old picture stays until it arrives.
+            // A new section is being laid out: the old picture stays until it arrives.
             _ => shown.scroll,
         };
         // Pixel offsets are far below f32's exact range.
         #[expect(clippy::cast_precision_loss, reason = "see above")]
         let shift = (shown.scroll as f32 - wanted as f32) / pixels_per_point;
-        #[expect(clippy::cast_precision_loss, reason = "see above")]
-        let size = vec2(
-            shown.window.width as f32 / pixels_per_point,
-            shown.window.height as f32 / pixels_per_point,
-        );
+        let size = texture.resolution_vec2() / pixels_per_point;
         let top_left = pos2(rect.left(), rect.top() + shift);
         ui.painter().with_clip_rect(rect).image(
             texture.id(),

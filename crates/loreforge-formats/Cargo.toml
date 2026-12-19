@@ -48,6 +48,8 @@ epaint_default_fonts = "0.38.1"
 flate2 = { version = "1.1.11", default-features = false, features = ["zlib-rs"] }
 # Draws a PDF's first page as its cover, as Calibre does with Poppler; pure Rust.
 hayro = "0.10"
+# Scales comic pages to the reader's width with vector instructions, on several threads.
+fast_image_resize = { version = "6.2", features = ["rayon"] }
 # HTML books are tokenized as a browser would, so script and style text is not read as markup.
 html5gum = "0.9.2"
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "gif", "bmp", "webp"] }

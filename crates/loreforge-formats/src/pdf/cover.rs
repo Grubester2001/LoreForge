@@ -22,6 +22,9 @@ use crate::cover::{Cover, encode_jpeg};
 const DOTS_PER_INCH: f64 = 150.0;
 /// PDF user space units (points) per inch.
 const POINTS_PER_INCH: f64 = 72.0;
+/// The longest side a picture is drawn with: below `u16::MAX`, where the rasterizer panics when
+/// drawing at the picture's edge, and a whole number of its 4-pixel tiles.
+pub(super) const MAX_SIDE: u16 = 65_532;
 /// The JPEG quality `pdftoppm` saves at (libjpeg's default).
 const JPEG_QUALITY: u8 = 75;
 
@@ -33,7 +36,39 @@ const JPEG_QUALITY: u8 = 75;
 /// [`FormatError::Encrypted`] if the PDF needs a password, [`FormatError::Invalid`] if it
 /// cannot be parsed, and [`FormatError::Image`] if the picture cannot be encoded.
 pub(super) fn first_page(data: Vec<u8>) -> Result<Option<Cover>, FormatError> {
-    let pdf = Pdf::new(data).map_err(|error| match error {
+    let pdf = load(data)?;
+    let Some(page) = pdf.pages().first() else {
+        return Ok(None);
+    };
+    // `pdftoppm` covers a fraction of a pixel with a whole one: a page 612 points wide is 1275
+    // pixels, one 100.3 points wide is 209. Multiplying before dividing keeps whole results
+    // exact. Pictures are limited to `MAX_SIDE` pixels a side; larger pages are shrunk to fit.
+    let (width, height) = page_points(page);
+    let pixels = |points: f64| (points * DOTS_PER_INCH / POINTS_PER_INCH).ceil();
+    let shrink = (f64::from(MAX_SIDE) / pixels(width).max(pixels(height))).min(1.0);
+    let side = |points: f64| {
+        // The value is between 1 and `MAX_SIDE`, so the conversion cannot truncate.
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let pixels = (pixels(points) * shrink).clamp(1.0, f64::from(MAX_SIDE)) as u16;
+        pixels
+    };
+    let image = draw(
+        page,
+        &RenderCache::new(),
+        DOTS_PER_INCH / POINTS_PER_INCH * shrink,
+        (side(width), side(height)),
+    )?;
+    Ok(Some(Cover::new(encode_jpeg(&image, JPEG_QUALITY)?)))
+}
+
+/// Parse the PDF in `data`.
+///
+/// # Errors
+///
+/// [`FormatError::Encrypted`] if the PDF needs a password, [`FormatError::Invalid`] if it
+/// cannot be parsed.
+pub(super) fn load(data: Vec<u8>) -> Result<Pdf, FormatError> {
+    Pdf::new(data).map_err(|error| match error {
         LoadPdfError::Decryption(_) => FormatError::Encrypted {
             reason: "the PDF needs a password",
         },
@@ -41,31 +76,25 @@ pub(super) fn first_page(data: Vec<u8>) -> Result<Option<Cover>, FormatError> {
             format: "PDF",
             reason: "the document cannot be parsed",
         },
-    })?;
-    let Some(page) = pdf.pages().first() else {
-        return Ok(None);
-    };
-    // `pdftoppm` covers a fraction of a pixel with a whole one: a page 612 points wide is 1275
-    // pixels, one 100.3 points wide is 209. Multiplying before dividing keeps whole results
-    // exact. Pixmaps are limited to 65,535 pixels a side; larger pages are shrunk to fit.
-    let (width, height) = page_points(page);
-    let pixels = |points: f64| (points * DOTS_PER_INCH / POINTS_PER_INCH).ceil();
-    let shrink = (f64::from(u16::MAX) / pixels(width).max(pixels(height))).min(1.0);
-    let side = |points: f64| {
-        // The value is between 1 and 65,535, so the conversion cannot truncate.
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let pixels = (pixels(points) * shrink).clamp(1.0, f64::from(u16::MAX)) as u16;
-        pixels
-    };
-    let (columns, rows) = (side(width), side(height));
-    let scale = DOTS_PER_INCH / POINTS_PER_INCH * shrink;
-    let transform = Affine::scale(scale) * page.initial_transform(true).to_kurbo();
+    })
+}
 
+/// Draw `page` on white into a picture `columns` by `rows` pixels, `scale` pixels to the point.
+///
+/// # Errors
+///
+/// [`FormatError::Image`] if the drawn picture has the wrong size (which would be a bug).
+pub(super) fn draw<'pdf>(
+    page: &'pdf Page<'pdf>,
+    cache: &RenderCache<'pdf>,
+    scale: f64,
+    (columns, rows): (u16, u16),
+) -> Result<RgbImage, FormatError> {
+    let transform = Affine::scale(scale) * page.initial_transform(true).to_kurbo();
     let mut context = RenderContext::new(columns, rows);
-    let cache = RenderCache::new();
     hayro::render_into(
         page,
-        &cache,
+        cache,
         &InterpreterSettings::default(),
         &RenderSettings::default(),
         &mut context,
@@ -90,14 +119,13 @@ pub(super) fn first_page(data: Vec<u8>) -> Result<Option<Cover>, FormatError> {
         .iter()
         .flat_map(|&[red, green, blue, _]| [red, green, blue])
         .collect();
-    let image = RgbImage::from_raw(u32::from(columns), u32::from(rows), rgb)
-        .ok_or_else(|| FormatError::Image("the drawn page has the wrong size".to_owned()))?;
-    Ok(Some(Cover::new(encode_jpeg(&image, JPEG_QUALITY)?)))
+    RgbImage::from_raw(u32::from(columns), u32::from(rows), rgb)
+        .ok_or_else(|| FormatError::Image("the drawn page has the wrong size".to_owned()))
 }
 
 /// The width and height, in points, of `page` as drawn: its crop box within its media box,
 /// turned by its rotation, from the numbers as the file writes them.
-fn page_points(page: &Page<'_>) -> (f64, f64) {
+pub(super) fn page_points(page: &Page<'_>) -> (f64, f64) {
     let crop = page.intersected_crop_box();
     let width = as_written(crop.x1) - as_written(crop.x0);
     let height = as_written(crop.y1) - as_written(crop.y0);
@@ -128,7 +156,7 @@ fn as_written(value: f64) -> f64 {
 // `tests`, whose path would pass through a folder that does not exist, which Linux refuses.)
 #[cfg(test)]
 #[path = "../../tests/common/pdf.rs"]
-mod pdf_builder;
+pub(super) mod pdf_builder;
 
 #[cfg(test)]
 mod tests {

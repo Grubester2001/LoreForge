@@ -15,6 +15,7 @@
 
 mod cover;
 mod crypt;
+mod document;
 mod file;
 mod filters;
 mod object;
@@ -28,6 +29,7 @@ use std::path::Path;
 
 use jiff::Timestamp;
 
+pub use self::document::Document;
 use self::file::PdfFile;
 use crate::cover::Cover;
 use crate::{BookMetadata, FormatError, ReadContext};
