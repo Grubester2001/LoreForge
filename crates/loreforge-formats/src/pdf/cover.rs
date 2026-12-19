@@ -124,13 +124,15 @@ fn as_written(value: f64) -> f64 {
     single.to_string().parse().unwrap_or(value)
 }
 
+// The PDF builder shared with the Calibre comparison tests. (Declared here rather than inside
+// `tests`, whose path would pass through a folder that does not exist, which Linux refuses.)
+#[cfg(test)]
+#[path = "../../tests/common/pdf.rs"]
+mod pdf_builder;
+
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    // The PDF builder shared with the Calibre comparison tests.
-    #[path = "../../../../tests/common/pdf.rs"]
-    mod pdf_builder;
 
     /// The width and height of the drawn first page of a PDF whose page holds `page`.
     fn drawn_size(page: &str, content: &str) -> (u32, u32) {

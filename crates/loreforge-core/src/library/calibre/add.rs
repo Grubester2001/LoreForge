@@ -677,6 +677,8 @@ mod tests {
             Some("spice")
         );
         assert!(files.exists(&folder.join("Dune - Frank Herbert.pdf")));
+        // Backups are written in the background; wait for them.
+        library.flush_backups()?;
         assert!(files.exists(&folder.join("metadata.opf")), "backup written");
         assert!(
             files.exists(Path::new("in/Dune - Frank Herbert.epub")),
