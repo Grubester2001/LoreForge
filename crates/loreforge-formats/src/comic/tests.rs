@@ -143,8 +143,38 @@ fn other_files_are_told_apart() -> Result<(), FormatError> {
     Ok(())
 }
 
+/// A CB7 holding `entries` in order, each a name and its data (`None` for a folder).
+fn cb7(entries: &[(&str, Option<&[u8]>)]) -> Vec<u8> {
+    let mut writer =
+        sevenz_rust2::ArchiveWriter::new(Cursor::new(Vec::new())).expect("start a 7-Zip archive");
+    for &(name, data) in entries {
+        let entry = match data {
+            Some(_) => sevenz_rust2::ArchiveEntry::new_file(name),
+            None => sevenz_rust2::ArchiveEntry::new_directory(name),
+        };
+        writer
+            .push_archive_entry(entry, data)
+            .expect("add a 7-Zip entry");
+    }
+    writer
+        .finish()
+        .expect("finish a 7-Zip archive")
+        .into_inner()
+}
+
+/// The pages of `files`, `(name, data)`, as a stored RAR 5 archive.
+fn cbr(files: &[(&str, &[u8])]) -> Vec<u8> {
+    rar_builder::build_rar5(&rar_builder::RarSpec {
+        files: files
+            .iter()
+            .map(|&(name, data)| (name.to_owned(), data.to_vec()))
+            .collect(),
+        ..rar_builder::RarSpec::default()
+    })
+}
+
 #[test]
-fn cbz_covers_are_the_first_page_and_cbr_covers_are_refused() -> Result<(), FormatError> {
+fn cbz_covers_are_the_first_page() -> Result<(), FormatError> {
     let folder = tempfile::tempdir()?;
     let path = folder.path().join("issue.cbz");
     std::fs::write(&path, cbz(b""))?;
@@ -152,15 +182,83 @@ fn cbz_covers_are_the_first_page_and_cbr_covers_are_refused() -> Result<(), Form
         read_cover(&path)?.map(Cover::into_data),
         Some(b"page one".to_vec())
     );
+    Ok(())
+}
 
-    let rar = folder.path().join("issue.cbr");
+#[test]
+fn cbr_covers_are_the_first_page_in_natural_order() -> Result<(), FormatError> {
+    let folder = tempfile::tempdir()?;
+    let path = folder.path().join("issue.cbr");
     std::fs::write(
-        &rar,
-        rar_builder::build_rar5(&rar_builder::RarSpec::default()),
+        &path,
+        cbr(&[
+            ("__MACOSX/._001.png", b"resource"),
+            ("notes.txt", b"text"),
+            ("page10.png", b"ten"),
+            ("page2.png", b"two"),
+        ]),
     )?;
+    assert_eq!(
+        read_cover(&path)?.map(Cover::into_data),
+        Some(b"two".to_vec())
+    );
+
+    let rar4 = rar_builder::build_rar4(&rar_builder::RarSpec::default());
+    std::fs::write(&path, rar4)?;
+    assert_eq!(
+        read_cover(&path)?.map(Cover::into_data),
+        Some(b"\xff\xd8\xff\xd9".to_vec())
+    );
+
+    std::fs::write(&path, cbr(&[("notes.txt", b"text")]))?;
+    assert_eq!(read_cover(&path)?, None);
+    Ok(())
+}
+
+#[test]
+fn damaged_cbr_archives_are_reported() -> Result<(), FormatError> {
+    let folder = tempfile::tempdir()?;
+    let path = folder.path().join("issue.cbr");
+    let mut data = cbr(&[("page.png", b"page")]);
+    // Change the page (stored after its name) so its checksum no longer matches.
+    let page = data
+        .windows(4)
+        .rposition(|window| window == b"page")
+        .expect("the page is stored as is");
+    data[page] = b'P';
+    std::fs::write(&path, data)?;
     assert!(matches!(
-        read_cover(&rar),
-        Err(FormatError::Unsupported { .. })
+        read_cover(&path),
+        Err(FormatError::Archive { format: "CBR", .. })
+    ));
+    Ok(())
+}
+
+#[test]
+fn cb7_covers_are_the_first_image_in_the_archive() -> Result<(), FormatError> {
+    let folder = tempfile::tempdir()?;
+    let path = folder.path().join("issue.cb7");
+    std::fs::write(
+        &path,
+        cb7(&[
+            ("cover.png", None),
+            ("notes.txt", Some(b"text")),
+            ("__MACOSX/page10.PNG", Some(b"ten")),
+            ("page2.png", Some(b"two")),
+        ]),
+    )?;
+    assert_eq!(
+        read_cover(&path)?.map(Cover::into_data),
+        Some(b"ten".to_vec())
+    );
+
+    std::fs::write(&path, cb7(&[("notes.txt", Some(b"text"))]))?;
+    assert_eq!(read_cover(&path)?, None);
+
+    std::fs::write(&path, b"7z\xbc\xaf\x27\x1c and the rest")?;
+    assert!(matches!(
+        read_cover(&path),
+        Err(FormatError::Archive { format: "CB7", .. })
     ));
     Ok(())
 }

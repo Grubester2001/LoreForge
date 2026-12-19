@@ -35,6 +35,14 @@ pub enum FormatError {
         /// What is not supported.
         reason: &'static str,
     },
+    /// A RAR or 7-Zip archive could not be read, e.g. because it is damaged or encrypted.
+    #[error("unreadable {format} archive: {reason}")]
+    Archive {
+        /// The format, e.g. "CBR".
+        format: &'static str,
+        /// The archive library's description of the problem.
+        reason: String,
+    },
     /// An image (such as a cover) could not be decoded or encoded.
     #[error("image could not be processed: {0}")]
     Image(String),
@@ -46,4 +54,24 @@ pub enum FormatError {
         /// What is missing or wrong.
         reason: &'static str,
     },
+}
+
+// `From` lets the `?` operator turn each archive library's error into a `FormatError` (Python
+// would need an explicit `except ... raise FormatError(...) from error`).
+impl From<unrar_ng::error::UnrarError> for FormatError {
+    fn from(error: unrar_ng::error::UnrarError) -> Self {
+        Self::Archive {
+            format: "CBR",
+            reason: error.to_string(),
+        }
+    }
+}
+
+impl From<sevenz_rust2::Error> for FormatError {
+    fn from(error: sevenz_rust2::Error) -> Self {
+        Self::Archive {
+            format: "CB7",
+            reason: error.to_string(),
+        }
+    }
 }

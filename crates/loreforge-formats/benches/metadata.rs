@@ -37,6 +37,10 @@ use zip::{CompressionMethod, ZipWriter};
 // The MOBI builder shared with the tests.
 #[path = "../tests/common/mobi.rs"]
 mod mobi_builder;
+// The RAR builder shared with the tests; the benchmarks use only part of it.
+#[allow(dead_code)]
+#[path = "../tests/common/rar.rs"]
+mod rar_builder;
 
 /// Chapters in the benchmark EPUB and the size of each.
 const CHAPTER_COUNT: usize = 300;
@@ -329,6 +333,37 @@ fn comic_benchmarks(criterion: &mut Criterion) {
     });
     criterion.bench_function("comic_read_cover_20mb", |bench| {
         bench.iter(|| comic::read_cover(black_box(&path)));
+    });
+
+    // The same pages as a stored RAR 5 archive (a CBR), in reverse name order so the cover is
+    // the last entry, and as a compressed 7-Zip archive (a CB7).
+    let pages: Vec<(String, Vec<u8>)> = (0..400)
+        .rev()
+        .map(|number| (format!("{number:03}.jpg"), page.clone()))
+        .collect();
+    let rar = folder.path().join("issue.cbr");
+    let spec = rar_builder::RarSpec {
+        files: pages.clone(),
+        ..rar_builder::RarSpec::default()
+    };
+    std::fs::write(&rar, rar_builder::build_rar5(&spec)).expect("write CBR");
+    criterion.bench_function("cbr_read_cover_20mb", |bench| {
+        bench.iter(|| comic::read_cover(black_box(&rar)));
+    });
+
+    let seven_zip = folder.path().join("issue.cb7");
+    let mut writer = sevenz_rust2::ArchiveWriter::create(&seven_zip).expect("create CB7");
+    for (name, data) in &pages {
+        writer
+            .push_archive_entry(
+                sevenz_rust2::ArchiveEntry::new_file(name),
+                Some(data.as_slice()),
+            )
+            .expect("page");
+    }
+    writer.finish().expect("finish CB7");
+    criterion.bench_function("cb7_read_cover_20mb", |bench| {
+        bench.iter(|| comic::read_cover(black_box(&seven_zip)));
     });
 }
 

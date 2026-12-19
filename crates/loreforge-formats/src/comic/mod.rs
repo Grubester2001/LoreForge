@@ -1,6 +1,6 @@
 //! Comic book archives: CBZ (ZIP) and CBR (RAR), whose metadata is a `ComicBookInfo` JSON
 //! document in the archive comment, read the way Calibre does. CB7 (7-Zip) archives carry no
-//! metadata Calibre reads.
+//! metadata Calibre reads. Covers are read from all three, as Calibre chooses them.
 //!
 //! Reading follows Calibre's `ebook-meta`: title, series and position (the volume, else the
 //! issue), publisher, publication year and month, language, rating (on Calibre's 0-10 scale),
@@ -91,9 +91,11 @@ pub fn read_metadata(path: &Path) -> Result<BookMetadata, FormatError> {
     Ok(comment.map_or_else(BookMetadata::default, |comment| info::read(&comment)))
 }
 
-/// Read the cover image of the comic archive at `path`, as Calibre's `ebook-meta --get-cover`
-/// finds it: the first image (PNG, JPEG, GIF, WebP, AVIF or JPEG XL, by extension) in natural
-/// name order, so `page2` comes before `page10`, with case ignored.
+/// Read the cover image of the comic archive (CBZ, CBR or CB7) at `path`, as Calibre's
+/// `ebook-meta --get-cover` finds it: the first image (PNG, JPEG, GIF, WebP, AVIF or JPEG XL,
+/// by extension, ignoring case). For a CBZ or CBR, first is in natural name order, so `page2`
+/// comes before `page10`, with case ignored and macOS resource data skipped; for a CB7, first
+/// is in the archive's own order.
 ///
 /// # Arguments
 ///
@@ -107,8 +109,7 @@ pub fn read_metadata(path: &Path) -> Result<BookMetadata, FormatError> {
 ///
 /// [`FormatError::Io`] if the file cannot be read, [`FormatError::Invalid`] if it is not a
 /// readable archive, [`FormatError::Zip`] if a CBZ cannot be read, and
-/// [`FormatError::Unsupported`] for CBR and CB7 archives, whose pages LoreForge cannot
-/// decompress yet.
+/// [`FormatError::Archive`] if a CBR or CB7 cannot be read (for instance, it is encrypted).
 ///
 /// # Examples
 ///
@@ -124,12 +125,14 @@ pub fn read_cover(path: &Path) -> Result<Option<Cover>, FormatError> {
     match archive_kind(&mut file)? {
         Archive::Zip => {
             file.seek(SeekFrom::Start(0))?;
-            cover::cover(&mut ::zip::ZipArchive::new(BufReader::new(file))?)
+            cover::zip_cover(&mut ::zip::ZipArchive::new(BufReader::new(file))?)
         }
-        Archive::Rar | Archive::SevenZip => Err(FormatError::Unsupported {
-            format: "comic archive",
-            reason: "pages of RAR and 7-Zip comics cannot be read yet",
-        }),
+        // UnRAR opens the file itself, by name.
+        Archive::Rar => cover::rar_cover(path),
+        Archive::SevenZip => {
+            file.seek(SeekFrom::Start(0))?;
+            cover::seven_zip_cover(BufReader::new(file))
+        }
     }
 }
 

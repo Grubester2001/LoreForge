@@ -3,7 +3,7 @@
 //! Reads and writes the metadata embedded in book files the way Calibre does, so a file
 //! LoreForge edits shows the same title, authors and other fields in Calibre and other readers.
 //! Supported so far: EPUB 2 and EPUB 3 ([`epub`]), through their OPF package document
-//! ([`opf`]), PDF ([`pdf`]), MOBI, AZW and AZW3 ([`mobi`]), comic archives (CBZ, CBR;
+//! ([`opf`]), PDF ([`pdf`]), MOBI, AZW and AZW3 ([`mobi`]), comic archives (CBZ, CBR, CB7;
 //! [`comic`]), `FictionBook` (FB2, also zipped; [`fb2`]), Word documents (DOCX; [`docx`]),
 //! TXTZ and HTMLZ archives ([`extz`]), and, read only as in Calibre, plain text ([`txt`]) and
 //! HTML ([`html`]).

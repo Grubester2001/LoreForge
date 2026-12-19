@@ -40,9 +40,15 @@ rayon = "1.12"
 regex = "1"
 # ComicBookInfo metadata is JSON; key order is kept so rewritten comments stay familiar.
 serde_json = { version = "1", features = ["preserve_order"] }
+# CB7 comics: the 7-Zip codecs Calibre reads (LZMA and LZMA2 are always included), pure Rust.
+sevenz-rust2 = { version = "0.28", default-features = false, features = ["bzip2", "deflate", "ppmd"] }
 sha2 = "0.11.3"
 thiserror = "2"
 tracing = "0.1"
+# CBR comics, through RARLAB's UnRAR library (built from bundled C++ source, as Calibre uses it).
+# The bindings are MIT or Apache-2.0; UnRAR itself is freeware under RARLAB's own licence, which
+# allows redistribution but not using it to re-create the RAR compression algorithm.
+unrar-ng = "0.7.7"
 # Only the codecs EPUB and CBZ files use: stored, and deflate through the pure-Rust zlib-rs.
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
@@ -50,6 +56,8 @@ zip = { version = "9", default-features = false, features = ["deflate-flate2-zli
 criterion = "0.8"
 # The Calibre tests read a library database directly.
 rusqlite = { version = "0.44", features = ["bundled"] }
+# The tests write CB7 comics.
+sevenz-rust2 = { version = "0.28", default-features = false, features = ["compress"] }
 tempfile = "3"
 
 [[bench]]

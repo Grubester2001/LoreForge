@@ -1,9 +1,12 @@
-//! A CBZ's cover: its first image in Calibre's natural name order.
+//! A comic's cover, chosen as Calibre chooses it: for a CBZ or CBR, the first image in natural
+//! name order; for a CB7, the first image in the archive.
 
 use std::cmp::Ordering;
 use std::io::{Read, Seek};
+use std::path::Path;
 
 use ::zip::ZipArchive;
+use sevenz_rust2::{ArchiveReader, Password};
 
 use crate::FormatError;
 use crate::archive::entry_bytes;
@@ -15,33 +18,98 @@ const PAGE_EXTENSIONS: [&str; 7] = ["png", "jpg", "jpeg", "gif", "webp", "avif",
 /// come before digits, and digits before letters.
 const PUNCTUATION_ORDER: &str = "_-,;:!?.'\"()[]{}@*/\\&#%`^+<=>|~$";
 
-/// The cover of the CBZ `archive`: the first entry, in Calibre's order, whose extension is an
-/// image's and that is not macOS resource data.
-pub(super) fn cover<R: Read + Seek>(
+/// The cover of the CBZ `archive`.
+pub(super) fn zip_cover<R: Read + Seek>(
     archive: &mut ZipArchive<R>,
 ) -> Result<Option<Cover>, FormatError> {
-    let mut names: Vec<String> = archive
+    let names: Vec<String> = archive
         .file_names()
         .filter_map(Result::ok)
         .map(std::borrow::Cow::into_owned)
-        .filter(|name| is_page(name))
         .collect();
-    // A stable sort keeps the archive's order for names that compare equal, as Python's does.
-    names.sort_by(|left, right| page_order(left, right));
-    let Some(first) = names.first() else {
+    let Some(first) = first_page(names.iter().map(String::as_str)) else {
         return Ok(None);
     };
-    Ok(entry_bytes(archive, first)?.map(Cover::new))
+    Ok(entry_bytes(archive, names[first].as_str())?.map(Cover::new))
 }
 
-/// Whether `name` is a page Calibre would take: an image extension, outside `__MACOSX/`.
+/// The cover of the CBR at `path`, decompressed with RARLAB's `UnRAR` library, as Calibre does.
+pub(super) fn rar_cover(path: &Path) -> Result<Option<Cover>, FormatError> {
+    // `UnRAR` reports `\` between folders on Windows; Calibre's rules are written with `/`.
+    // Directories keep their place as `None`, so the chosen index is the entry's position.
+    let names = unrar_ng::Archive::new(path)
+        .open_for_listing()?
+        .map(|header| {
+            let header = header?;
+            Ok(header
+                .is_file()
+                .then(|| header.filename.to_string_lossy().replace('\\', "/")))
+        })
+        .collect::<Result<Vec<Option<String>>, FormatError>>()?;
+    let Some(first) = first_page(names.iter().map(|name| name.as_deref().unwrap_or(""))) else {
+        return Ok(None);
+    };
+    // `UnRAR` reads an archive front to back: skip to the chosen entry, then decompress it.
+    // (Each call consumes the cursor and returns the next one, a "typestate" API: the
+    // compiler only allows `read` while the cursor stands before a file.)
+    let mut cursor = unrar_ng::Archive::new(path).open_for_processing()?;
+    for _ in 0..first {
+        cursor = match cursor.read_header()? {
+            Some(entry) => entry.skip()?,
+            None => return Ok(None),
+        };
+    }
+    let Some(entry) = cursor.read_header()? else {
+        return Ok(None);
+    };
+    let (data, _) = entry.read()?;
+    Ok(Some(Cover::new(data)))
+}
+
+/// The cover of the CB7 in `source`: its first entry, in archive order, with an image's
+/// extension (unlike CBZ and CBR, Calibre neither sorts the names nor skips `__MACOSX/`).
+pub(super) fn seven_zip_cover<R: Read + Seek>(source: R) -> Result<Option<Cover>, FormatError> {
+    let mut reader = ArchiveReader::new(source, Password::empty())?;
+    let Some(name) = reader
+        .archive()
+        .files
+        .iter()
+        .find(|entry| !entry.is_directory && has_page_extension(&entry.name))
+        .map(|entry| entry.name.clone())
+    else {
+        return Ok(None);
+    };
+    let data = reader.read_file(&name)?;
+    Ok((!data.is_empty()).then(|| Cover::new(data)))
+}
+
+/// The index in `names` of the first page in Calibre's order (see [`page_order`]), or `None`
+/// if no name is a page (see [`is_page`]).
+fn first_page<'a>(names: impl Iterator<Item = &'a str>) -> Option<usize> {
+    // `min_by` returns the first of equal names, keeping the archive's order as Python's
+    // stable sort does.
+    names
+        .enumerate()
+        .filter(|&(_, name)| is_page(name))
+        .min_by(|&(_, left), &(_, right)| page_order(left, right))
+        .map(|(index, _)| index)
+}
+
+/// Whether `name` is a page Calibre would take from a CBZ or CBR: an image extension, outside
+/// `__MACOSX/`.
 fn is_page(name: &str) -> bool {
+    !name.is_empty() && !name.starts_with("__MACOSX/") && has_page_extension(name)
+}
+
+/// Whether `name` ends in one of [`PAGE_EXTENSIONS`], ignoring case; a name without a dot is
+/// taken as all extension.
+fn has_page_extension(name: &str) -> bool {
     let extension = name
         .rsplit_once('.')
         .map_or(name, |(_, extension)| extension);
-    !name.is_empty()
-        && !name.starts_with("__MACOSX/")
-        && PAGE_EXTENSIONS.contains(&extension.to_lowercase().as_str())
+    PAGE_EXTENSIONS
+        .iter()
+        .any(|page| page.eq_ignore_ascii_case(extension))
 }
 
 /// Calibre's order of page names: by the part before the last dot, then by the extension, each

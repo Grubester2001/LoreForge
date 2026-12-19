@@ -2,9 +2,9 @@
 //! `LOREFORGE_CALIBREDB` to `calibredb`; `ebook-meta` and `ebook-convert` are found next to
 //! it).
 //!
-//! Crafted books exercise each rule Calibre follows to find a cover; real EPUBs (from
-//! `LOREFORGE_REAL_BOOKS`) and the MOBI, AZW3, FB2, DOCX, TXTZ and HTMLZ files Calibre converts
-//! them to check the common cases. LoreForge must return the same bytes Calibre saves, except
+//! Crafted books (comics as CBZ, CBR and CB7) exercise each rule Calibre follows to find a
+//! cover; real EPUBs (from `LOREFORGE_REAL_BOOKS`) and the MOBI, AZW3, FB2, DOCX, TXTZ and HTMLZ
+//! files Calibre converts them to check the common cases. LoreForge must return the same bytes Calibre saves, except
 //! for MOBI covers Calibre converts to JPEG itself, where the picture's size must match.
 //! Covers stored in a library must match what `calibredb set_metadata` stores.
 
@@ -13,6 +13,7 @@ use std::io::{Cursor, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use common::rar::{RarSpec, build_rar5};
 use common::{calibre_cover, calibre_tool, files_below};
 use image::{DynamicImage, ImageFormat as Encoding, Rgb, RgbImage};
 use loreforge_core::library::calibre::{COVER_FILE, CalibreLibrary, DATABASE_FILE, OpenMode};
@@ -29,6 +30,8 @@ mod common;
 type ReadCover = fn(&Path) -> Result<Option<Cover>, FormatError>;
 /// Crafted books: a name and the file's bytes.
 type Cases = Vec<(&'static str, Vec<u8>)>;
+/// A maker of archives from entries: a name and the entry's bytes.
+type BuildArchive = fn(&[(&'static str, Vec<u8>)]) -> Vec<u8>;
 
 /// An encoded `width` by `height` picture in `encoding`, coloured by `shade` so that each is
 /// different.
@@ -475,8 +478,37 @@ fn docx_cases() -> Cases {
     ]
 }
 
-/// Crafted comic archives: a name and the archive.
-fn comic_cases() -> Cases {
+/// A stored RAR 5 archive of `entries`.
+fn rar_archive(entries: &[(&str, Vec<u8>)]) -> Vec<u8> {
+    build_rar5(&RarSpec {
+        files: entries
+            .iter()
+            .map(|(name, data)| ((*name).to_owned(), data.clone()))
+            .collect(),
+        ..RarSpec::default()
+    })
+}
+
+/// A 7-Zip archive of `entries`, in order.
+fn seven_zip_archive(entries: &[(&str, Vec<u8>)]) -> Vec<u8> {
+    let mut writer =
+        sevenz_rust2::ArchiveWriter::new(Cursor::new(Vec::new())).expect("start a 7-Zip archive");
+    for (name, data) in entries {
+        writer
+            .push_archive_entry(
+                sevenz_rust2::ArchiveEntry::new_file(name),
+                Some(data.as_slice()),
+            )
+            .expect("add a 7-Zip entry");
+    }
+    writer
+        .finish()
+        .expect("finish a 7-Zip archive")
+        .into_inner()
+}
+
+/// Crafted comic archives made with `archive`: a name and the archive.
+fn comic_cases(archive: BuildArchive) -> Cases {
     let page = |shade| picture(30, 40, shade, Encoding::Png);
     let named = |names: &[&'static str]| -> Vec<u8> {
         let entries: Vec<(&str, Vec<u8>)> = names
@@ -619,11 +651,13 @@ fn compare(path: &Path, read: ReadCover, exact: bool, found: &mut Vec<String>) -
 fn crafted_covers_match_calibre() {
     let folder = tempfile::tempdir().expect("temp dir");
     let mut found = Vec::new();
-    let groups: [(&str, Cases, ReadCover); 5] = [
+    let groups: [(&str, Cases, ReadCover); 7] = [
         ("epub", epub_cases(), epub::read_cover),
         ("fb2", fb2_cases(), fb2::read_cover),
         ("docx", docx_cases(), docx::read_cover),
-        ("cbz", comic_cases(), comic::read_cover),
+        ("cbz", comic_cases(archive::<&str>), comic::read_cover),
+        ("cbr", comic_cases(rar_archive), comic::read_cover),
+        ("cb7", comic_cases(seven_zip_archive), comic::read_cover),
         ("txtz", extz_cases(), extz::read_cover),
     ];
     let mut covers = 0;
@@ -635,8 +669,8 @@ fn crafted_covers_match_calibre() {
         }
     }
     assert!(found.is_empty(), "{}", found.join("\n"));
-    // 12 EPUB, 4 FB2, 2 DOCX, 6 CBZ and 5 TXTZ cases have a cover.
-    assert_eq!(covers, 29, "covers Calibre found");
+    // 12 EPUB, 4 FB2, 2 DOCX, 6 each of CBZ, CBR and CB7, and 5 TXTZ cases have a cover.
+    assert_eq!(covers, 41, "covers Calibre found");
 }
 
 /// Convert `source` with `ebook-convert` to `target`.

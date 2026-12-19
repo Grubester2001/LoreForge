@@ -171,11 +171,17 @@ All notable changes to LoreForge are recorded here. The format follows
     1650 x 2200 the way Calibre saves it (a JPEG that already fits is kept as it is).
   - FB2: the coverpage's binary, decoded as leniently as Calibre does.
   - DOCX: the first picture in the document shaped like a cover.
-  - CBZ: the first page in Calibre's natural sort order.
+  - CBZ and CBR: the first page in Calibre's natural sort order, skipping `__MACOSX/`. CBR
+    pages are decompressed with RARLAB's UnRAR library (through the `unrar-ng` crate), as
+    Calibre does.
+  - CB7: the first image in the archive's own order, as Calibre takes it (7-Zip archives
+    compressed with LZMA, LZMA2, BZip2, Deflate or PPMd, decoded in pure Rust by
+    `sevenz-rust2`).
   - TXTZ and HTMLZ: the image the archive's OPF names.
   Reading a cover from a 20 MB book takes about 0.4 ms for EPUB, 35 microseconds for MOBI,
-  0.2 ms for CBZ, 4 ms for DOCX and 50 ms for FB2 (the whole file is parsed). PDF, CBR and CB7
-  covers and EPUB title pages that would need rendering are not supported yet.
+  0.3 ms for CBZ, 9.5 ms for a stored CBR of 400 pages (UnRAR reads every header twice), 0.5 ms
+  for CB7, 4 ms for DOCX and 50 ms for FB2 (the whole file is parsed). PDF covers and EPUB title
+  pages that would need rendering are not supported yet.
 - Cover generation: `cover::generate::CoverDesign` draws a cover (600 x 800 by default, as
   Calibre's) from a book's title, authors and series in one of four colour themes, picked from
   the title unless chosen. Each text is set as large as fits, wrapped between words, and cut
@@ -258,6 +264,7 @@ All notable changes to LoreForge are recorded here. The format follows
   and `loreforge_core::dates` (Calibre's date reading), shared by every crate.
 - `FormatError::Image` for images that cannot be decoded or re-encoded.
 - `FormatError::Unsupported` for format features LoreForge cannot handle.
+- `FormatError::Archive` for RAR and 7-Zip archives that cannot be read.
 - Criterion benchmarks for PDF metadata: reading a 20 MB PDF with 2,000 pages takes about
   0.2 ms and writing an update about 30 ms (most of it flushing the file to disk).
 

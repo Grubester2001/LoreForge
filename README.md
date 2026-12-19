@@ -11,13 +11,13 @@ and search with Calibre's search language, including saved searches, virtual lib
 categories, and add books dropped into a watched folder. Phase 2 (metadata) has started:
 `loreforge-formats` reads and writes the metadata embedded in EPUB, PDF, MOBI, AZW3, CBZ, FB2, DOCX,
 TXTZ and HTMLZ files, and reads CBR comics and the metadata Calibre finds in plain TXT and HTML
-books. It also extracts the cover image of EPUB, MOBI, AZW3, CBZ, FB2, DOCX, TXTZ and HTMLZ books,
-choosing the same picture Calibre does, draws covers for books without one, and keeps a folder of
-cover thumbnails, made in parallel. `loreforge-sources` downloads metadata and covers from Google
-Books and Open Library, ranking and merging the matches the way Calibre does. Books can be edited in
-bulk, and metadata can be read from file names with Calibre-style patterns when books are added,
-together with the metadata and cover inside each file. Bulk edits include Calibre's search and
-replace, with regular expressions. The desktop app does not show a library yet. The roadmap and
+books. It also extracts the cover image of EPUB, MOBI, AZW3, CBZ, CBR, CB7, FB2, DOCX, TXTZ and
+HTMLZ books, choosing the same picture Calibre does, draws covers for books without one, and keeps a
+folder of cover thumbnails, made in parallel. `loreforge-sources` downloads metadata and covers from
+Google Books and Open Library, ranking and merging the matches the way Calibre does. Books can be
+edited in bulk, and metadata can be read from file names with Calibre-style patterns when books are
+added, together with the metadata and cover inside each file. Bulk edits include Calibre's search
+and replace, with regular expressions. The desktop app does not show a library yet. The roadmap and
 checklist live in the shared LoreForge Roadmap & Checklist document.
 
 ## Platforms
@@ -129,7 +129,7 @@ LOREFORGE_CALIBREDB="C:/Program Files/Calibre2/calibredb.exe" \
 | Path | Contents |
 | --- | --- |
 | `crates/loreforge-core` | Shared library: Calibre library access, sort rules, logging |
-| `crates/loreforge-formats` | Metadata embedded in book files (EPUB, PDF, MOBI/AZW3, CBZ/CBR, FB2, DOCX, TXT/TXTZ, HTML/HTMLZ) |
+| `crates/loreforge-formats` | Metadata embedded in book files (EPUB, PDF, MOBI/AZW3, CBZ/CBR/CB7, FB2, DOCX, TXT/TXTZ, HTML/HTMLZ) |
 | `crates/loreforge-sources` | Metadata and cover download (Google Books, Open Library) through pluggable sources |
 | `apps/loreforge-gui` | Desktop app (`egui`/`eframe`), builds the `loreforge` executable |
 | `assets/icons` | App icon: multi-size `.ico` (embedded in the Windows exe) and 256 px PNG |
@@ -150,3 +150,14 @@ additional terms or conditions.
 
 Generated covers are set in Ubuntu Light, taken from the `epaint_default_fonts` crate and
 licensed under the [Ubuntu Font Licence 1.0](https://ubuntu.com/legal/font-licence).
+
+CBR comics are read with RARLAB's UnRAR library, built from source by the `unrar-ng` crate (as
+Calibre also uses it). UnRAR is freeware under
+[its own licence](https://www.rarlab.com/license.htm), which includes:
+
+> UnRAR source code may be used in any software to handle RAR archives without limitations free
+> of charge, but cannot be used to develop RAR (WinRAR) compatible archiver and to re-create RAR
+> compression algorithm, which is proprietary. Distribution of modified UnRAR source code in
+> separate form or as a part of other software is permitted, provided that full text of this
+> paragraph, starting from "UnRAR source code" words, is included in license, or in
+> documentation if license is not available, and in source code comments of resulting package.
