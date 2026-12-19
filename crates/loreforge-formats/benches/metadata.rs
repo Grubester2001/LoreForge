@@ -252,6 +252,9 @@ fn pdf_benchmarks(criterion: &mut Criterion) {
     criterion.bench_function("pdf_read_metadata_20mb", |bench| {
         bench.iter(|| pdf::read_metadata(black_box(&original)));
     });
+    criterion.bench_function("pdf_read_cover_20mb", |bench| {
+        bench.iter(|| pdf::read_cover(black_box(&original)));
+    });
     criterion.bench_function("pdf_write_metadata_20mb", |bench| {
         // Each write appends to the file, so every iteration starts from a fresh copy.
         bench.iter_batched(

@@ -23,7 +23,7 @@ const SNIFF_BYTES: usize = 120;
 /// Calibre's default largest cover (its `maximum_cover_size` tweak), width by height.
 const MAX_COVER_SIZE: (u32, u32) = (1650, 2200);
 /// The JPEG quality Calibre saves covers with.
-const JPEG_QUALITY: u8 = 90;
+pub(crate) const JPEG_QUALITY: u8 = 90;
 
 /// A cover image as stored in a book file.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -331,18 +331,18 @@ pub(crate) fn jpeg_within(
             Resize::Fast => image.thumbnail_exact(width, height),
         }
     };
-    encode_jpeg(&on_white(&image))
+    encode_jpeg(&on_white(&image), JPEG_QUALITY)
 }
 
-/// `image` saved as JPEG at Calibre's cover quality.
+/// `image` saved as JPEG at `quality` (1 to 100; Calibre saves covers at [`JPEG_QUALITY`]).
 ///
 /// # Errors
 ///
 /// [`FormatError::Image`] if encoding fails.
-pub(crate) fn encode_jpeg(image: &RgbImage) -> Result<Vec<u8>, FormatError> {
+pub(crate) fn encode_jpeg(image: &RgbImage, quality: u8) -> Result<Vec<u8>, FormatError> {
     let mut out = Vec::new();
     image
-        .write_with_encoder(JpegEncoder::new_with_quality(&mut out, JPEG_QUALITY))
+        .write_with_encoder(JpegEncoder::new_with_quality(&mut out, quality))
         .map_err(|error| FormatError::Image(error.to_string()))?;
     Ok(out)
 }

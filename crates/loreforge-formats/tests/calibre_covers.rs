@@ -6,13 +6,16 @@
 //! cover; real EPUBs (from `LOREFORGE_REAL_BOOKS`) and the MOBI, AZW3, FB2, DOCX, TXTZ and HTMLZ
 //! files Calibre converts them to check the common cases. LoreForge must return the same bytes Calibre saves, except
 //! for MOBI covers Calibre converts to JPEG itself, where the picture's size must match.
-//! Covers stored in a library must match what `calibredb set_metadata` stores.
+//! PDF covers, which another renderer draws, must have the same size as Calibre's and differ
+//! little on average. Covers stored in a library must match what `calibredb set_metadata`
+//! stores.
 
 use std::fmt::Write as _;
 use std::io::{Cursor, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use common::pdf::one_page_pdf;
 use common::rar::{RarSpec, build_rar5};
 use common::{calibre_cover, calibre_tool, files_below};
 use image::{DynamicImage, ImageFormat as Encoding, Rgb, RgbImage};
@@ -20,7 +23,7 @@ use loreforge_core::library::calibre::{COVER_FILE, CalibreLibrary, DATABASE_FILE
 use loreforge_core::library::ids::BookId;
 use loreforge_formats::cover::generate::CoverDesign;
 use loreforge_formats::cover::{Cover, ImageFormat};
-use loreforge_formats::{FormatError, comic, docx, epub, extz, fb2, mobi};
+use loreforge_formats::{FormatError, comic, docx, epub, extz, fb2, mobi, pdf};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
@@ -671,6 +674,98 @@ fn crafted_covers_match_calibre() {
     assert!(found.is_empty(), "{}", found.join("\n"));
     // 12 EPUB, 4 FB2, 2 DOCX, 6 each of CBZ, CBR and CB7, and 5 TXTZ cases have a cover.
     assert_eq!(covers, 41, "covers Calibre found");
+}
+
+/// Crafted PDFs: a name and the file. Each draws shapes and text in the standard fonts on a
+/// page whose boxes and rotation `pdftoppm` must honour.
+fn pdf_cases() -> Cases {
+    let content = "0.8 0.1 0.1 rg 20 20 160 120 re f 0 0 0.6 RG 4 w 30 300 m 270 380 l S \
+                   BT /F1 28 Tf 30 200 Td (LoreForge) Tj ET BT /F2 18 Tf 30 160 Td (Cover) Tj ET";
+    vec![
+        ("letter", one_page_pdf("/MediaBox [0 0 612 792]", content)),
+        (
+            "fraction",
+            one_page_pdf("/MediaBox [0 0 300.3 400.7]", content),
+        ),
+        (
+            "exact",
+            one_page_pdf("/MediaBox [0 0 100.8 200.2]", content),
+        ),
+        (
+            "cropped",
+            one_page_pdf("/MediaBox [0 0 300 400] /CropBox [10 20 290 380]", content),
+        ),
+        (
+            "rotated",
+            one_page_pdf("/MediaBox [0 0 300 400] /Rotate 90", content),
+        ),
+        (
+            "upside_down",
+            one_page_pdf("/MediaBox [0 0 300 400] /Rotate 180", content),
+        ),
+        (
+            "offset",
+            one_page_pdf("/MediaBox [-50 -50 250 350]", content),
+        ),
+        ("blank", one_page_pdf("/MediaBox [0 0 300 400]", "")),
+    ]
+}
+
+/// The mean difference, from 0 to 255 per colour channel, between the pictures `ours` and
+/// `calibre`, or `None` if either cannot be decoded or their sizes differ.
+fn picture_difference(ours: &[u8], calibre: &[u8]) -> Option<f64> {
+    let ours = image::load_from_memory(ours).ok()?.to_rgb8();
+    let calibre = image::load_from_memory(calibre).ok()?.to_rgb8();
+    if ours.dimensions() != calibre.dimensions() {
+        return None;
+    }
+    let total: u64 = ours
+        .as_raw()
+        .iter()
+        .zip(calibre.as_raw())
+        .map(|(left, right)| u64::from(left.abs_diff(*right)))
+        .sum();
+    #[allow(clippy::cast_precision_loss)]
+    let mean = total as f64 / ours.as_raw().len() as f64;
+    Some(mean)
+}
+
+/// Compare LoreForge's cover of the PDF at `path` with Calibre's, noting in `found` a picture
+/// of another size or one that differs too much.
+fn compare_pdf(path: &Path, found: &mut Vec<String>) {
+    let ours = pdf::read_cover(path)
+        .expect("LoreForge draws the cover")
+        .map(Cover::into_data)
+        .expect("the PDF has a page");
+    let calibre = calibre_cover(path).expect("Calibre draws the cover");
+    let difference = picture_difference(&ours, &calibre);
+    if !difference.is_some_and(|difference| difference <= MAX_PDF_DIFFERENCE) {
+        found.push(format!("{}: difference {difference:?}", path.display()));
+    }
+}
+
+/// How much, on average per colour channel, LoreForge's drawing of a PDF page may differ from
+/// Calibre's (different renderers smooth edges and set text differently).
+const MAX_PDF_DIFFERENCE: f64 = 8.0;
+
+#[test]
+#[ignore = "needs Calibre: set LOREFORGE_CALIBREDB (and LOREFORGE_REAL_BOOKS for real PDFs)"]
+fn pdf_covers_match_calibre() {
+    let folder = tempfile::tempdir().expect("temp dir");
+    let mut found = Vec::new();
+    for (name, data) in pdf_cases() {
+        let path = folder.path().join(format!("{name}.pdf"));
+        std::fs::write(&path, data).expect("write the book");
+        compare_pdf(&path, &mut found);
+    }
+    if let Some(source) = std::env::var_os("LOREFORGE_REAL_BOOKS") {
+        for (number, original) in files_below(Path::new(&source), "pdf").iter().enumerate() {
+            let copy = folder.path().join(format!("real{number}.pdf"));
+            std::fs::copy(original, &copy).expect("copy the book");
+            compare_pdf(&copy, &mut found);
+        }
+    }
+    assert!(found.is_empty(), "{}", found.join("\n"));
 }
 
 /// Convert `source` with `ebook-convert` to `target`.

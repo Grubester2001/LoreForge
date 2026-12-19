@@ -335,14 +335,7 @@ fn books_read_for_adding_match_calibre() {
 
     let mut differences = Vec::new();
     for ((files, calibre), ours) in groups.iter().zip(&calibre).zip(&ours) {
-        let mut ours = as_calibre_reads(ours);
-        // Calibre draws a PDF's first page as its cover; LoreForge does not yet.
-        let has_pdf = files
-            .iter()
-            .any(|file| file.extension().is_some_and(|e| e == "pdf"));
-        if has_pdf && ours["cover"] == false {
-            ours["cover"] = calibre["cover"].clone();
-        }
+        let ours = as_calibre_reads(ours);
         for (field, value) in calibre.as_object().expect("object") {
             if ours[field] != *value {
                 differences.push(format!(
@@ -421,7 +414,6 @@ fn added_books_match_calibredb_add() {
             .expect("load books")
             .into_iter()
             .map(|book| {
-                let has_pdf = book.files.iter().any(|file| file.format == "PDF");
                 let mut tags = book.tags.clone();
                 tags.sort_unstable();
                 format!(
@@ -438,8 +430,7 @@ fn added_books_match_calibredb_add() {
                     book.published.map(|date| date.to_string()),
                     book.identifiers,
                     book.comments,
-                    // Calibre draws PDF covers, which LoreForge does not yet.
-                    book.has_cover || has_pdf,
+                    book.has_cover,
                     book.path,
                 )
             })

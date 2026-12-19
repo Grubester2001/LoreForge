@@ -12,13 +12,14 @@ categories, and add books dropped into a watched folder. Phase 2 (metadata) has 
 `loreforge-formats` reads and writes the metadata embedded in EPUB, PDF, MOBI, AZW3, CBZ, FB2, DOCX,
 TXTZ and HTMLZ files, and reads CBR comics and the metadata Calibre finds in plain TXT and HTML
 books. It also extracts the cover image of EPUB, MOBI, AZW3, CBZ, CBR, CB7, FB2, DOCX, TXTZ and
-HTMLZ books, choosing the same picture Calibre does, draws covers for books without one, and keeps a
-folder of cover thumbnails, made in parallel. `loreforge-sources` downloads metadata and covers from
-Google Books and Open Library, ranking and merging the matches the way Calibre does. Books can be
-edited in bulk, and metadata can be read from file names with Calibre-style patterns when books are
-added, together with the metadata and cover inside each file. Bulk edits include Calibre's search
-and replace, with regular expressions. The desktop app does not show a library yet. The roadmap and
-checklist live in the shared LoreForge Roadmap & Checklist document.
+HTMLZ books, choosing the same picture Calibre does, draws the first page of PDFs as their cover,
+draws covers for books without one, and keeps a folder of cover thumbnails, made in parallel.
+`loreforge-sources` downloads metadata and covers from Google Books and Open Library, ranking and
+merging the matches the way Calibre does. Books can be edited in bulk, and metadata can be read from
+file names with Calibre-style patterns when books are added, together with the metadata and cover
+inside each file. Bulk edits include Calibre's search and replace, with regular expressions. The
+desktop app does not show a library yet. The roadmap and checklist live in the shared LoreForge
+Roadmap & Checklist document.
 
 ## Platforms
 
@@ -101,7 +102,8 @@ Calibre's `ebook-meta`, found next to `calibredb`. Set `LOREFORGE_REAL_BOOKS` to
 own books to check every EPUB and PDF in it as well, and MOBI, AZW3, joint MOBI/KF8, FB2, DOCX,
 TXT, TXTZ and HTMLZ files that Calibre's `ebook-convert` makes from each EPUB; the tests work on
 temporary copies. The cover tests check that each format's cover matches the one `ebook-meta
---get-cover` saves, and the import tests compare the metadata read for adding books with
+--get-cover` saves (for PDFs, which another renderer draws, the same size and nearly the same
+picture), and the import tests compare the metadata read for adding books with
 Calibre's `metadata_from_formats` and `calibredb add`:
 
 ```sh

@@ -6,6 +6,7 @@
 
 pub mod docx;
 pub mod mobi;
+pub mod pdf;
 pub mod rar;
 
 use std::path::{Path, PathBuf};

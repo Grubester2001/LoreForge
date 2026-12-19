@@ -178,10 +178,16 @@ All notable changes to LoreForge are recorded here. The format follows
     compressed with LZMA, LZMA2, BZip2, Deflate or PPMd, decoded in pure Rust by
     `sevenz-rust2`).
   - TXTZ and HTMLZ: the image the archive's OPF names.
+  - PDF: the first page drawn as Calibre draws it with Poppler's `pdftoppm` (the crop box within
+    the media box, turned by the page's rotation, at 150 dots per inch, rounding up to whole
+    pixels, on white, as a JPEG). Pages are drawn in pure Rust by `hayro`; the pictures have the
+    same size as Calibre's and differ from them by 0.2 to 7 levels (of 255) on average, checked
+    against crafted and real PDFs. Drawing the cover of a 20 MB PDF takes about 10 ms, most of
+    it reading the file.
   Reading a cover from a 20 MB book takes about 0.4 ms for EPUB, 35 microseconds for MOBI,
   0.3 ms for CBZ, 9.5 ms for a stored CBR of 400 pages (UnRAR reads every header twice), 0.5 ms
-  for CB7, 4 ms for DOCX and 50 ms for FB2 (the whole file is parsed). PDF covers and EPUB title
-  pages that would need rendering are not supported yet.
+  for CB7, 4 ms for DOCX and 50 ms for FB2 (the whole file is parsed). EPUB title pages that
+  would need rendering are not supported yet.
 - Cover generation: `cover::generate::CoverDesign` draws a cover (600 x 800 by default, as
   Calibre's) from a book's title, authors and series in one of four colour themes, picked from
   the title unless chosen. Each text is set as large as fits, wrapped between words, and cut

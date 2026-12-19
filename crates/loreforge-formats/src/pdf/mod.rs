@@ -10,7 +10,10 @@
 //! Writing appends an incremental update instead of rewriting the file, as PDF allows: the
 //! original bytes, including any digital signatures, stay as they are, and only the new
 //! information dictionary, XMP packet and (if it had none) catalog are added.
+//!
+//! The cover is the first page, drawn as Calibre draws it (see [`read_cover`]).
 
+mod cover;
 mod crypt;
 mod file;
 mod filters;
@@ -26,7 +29,43 @@ use std::path::Path;
 use jiff::Timestamp;
 
 use self::file::PdfFile;
+use crate::cover::Cover;
 use crate::{BookMetadata, FormatError, ReadContext};
+
+/// Read the cover of the PDF at `path`: its first page drawn as a picture, as Calibre's
+/// `ebook-meta --get-cover` draws it with Poppler's `pdftoppm` (the page's crop box at 150
+/// dots per inch, on white, saved as JPEG).
+///
+/// The picture has the same size as Calibre's and shows the same page, but is not identical
+/// byte for byte, since another renderer draws it.
+///
+/// # Arguments
+///
+/// * `path` - The PDF file.
+///
+/// # Returns
+///
+/// The first page as a JPEG, or `None` for a document without pages.
+///
+/// # Errors
+///
+/// [`FormatError::Io`] if the file cannot be read, [`FormatError::Invalid`] if it is not a
+/// readable PDF, [`FormatError::Encrypted`] if it needs a password, and
+/// [`FormatError::Image`] if the picture cannot be encoded.
+///
+/// # Examples
+///
+/// ```no_run
+/// use std::path::Path;
+///
+/// if let Some(cover) = loreforge_formats::pdf::read_cover(Path::new("book.pdf"))? {
+///     std::fs::write("cover.jpg", cover.into_data())?;
+/// }
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+pub fn read_cover(path: &Path) -> Result<Option<Cover>, FormatError> {
+    cover::first_page(std::fs::read(path)?)
+}
 
 /// Read the metadata of the PDF at `path`.
 ///

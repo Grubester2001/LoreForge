@@ -355,6 +355,7 @@ fn read_metadata(
 fn read_cover(path: &Path, extension: &str) -> Result<Option<Cover>, FormatError> {
     match extension {
         "epub" | "kepub" => epub::read_cover(path),
+        "pdf" => pdf::read_cover(path),
         "mobi" | "prc" | "azw" | "azw3" => mobi::read_cover(path),
         "cbz" | "cbr" | "cb7" => comic::read_cover(path),
         "fb2" | "fbz" => fb2::read_cover(path),

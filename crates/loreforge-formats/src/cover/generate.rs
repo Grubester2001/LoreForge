@@ -11,7 +11,7 @@ use std::sync::LazyLock;
 use ab_glyph::{Font, FontRef, GlyphId, PxScale, ScaleFont, point};
 use image::{Rgb, RgbImage};
 
-use super::{Cover, encode_jpeg};
+use super::{Cover, JPEG_QUALITY, encode_jpeg};
 use crate::FormatError;
 
 /// Calibre's default size for generated covers, width by height in pixels.
@@ -256,7 +256,7 @@ impl<'text> CoverDesign<'text> {
                 palette.on_background,
             );
         }
-        encode_jpeg(&canvas).map(Cover::new)
+        encode_jpeg(&canvas, JPEG_QUALITY).map(Cover::new)
     }
 }
 
