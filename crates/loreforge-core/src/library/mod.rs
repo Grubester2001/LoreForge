@@ -3,6 +3,7 @@
 //! folder for new books, and search.
 
 pub mod calibre;
+pub mod categories;
 pub mod ids;
 pub mod import;
 pub mod listing;

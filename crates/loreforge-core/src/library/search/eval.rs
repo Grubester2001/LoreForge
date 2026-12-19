@@ -100,6 +100,7 @@ fn all_text(book: &Book, predicate: &Predicate) -> bool {
             raw: predicate.raw.clone(),
             text: TextTest::Contains(predicate.raw.to_ascii_lowercase()),
             comparison: None,
+            identifier: None,
         };
         &words
     } else {
@@ -191,43 +192,28 @@ fn languages(codes: &[String], predicate: &Predicate) -> bool {
     })
 }
 
-/// `identifiers:type:value` tests one identifier type; `identifiers:value` tests every value;
-/// `identifiers:=type:value` asks for an exact value.
+/// `identifiers:type:value` tests the type and the value separately (see
+/// [`IdentifierTest`](super::parse::IdentifierTest)); `identifiers:value` tests every value.
 fn identifiers(book: &Book, predicate: &Predicate) -> bool {
-    match &predicate.text {
-        TextTest::HasValue(wanted) => book.identifiers.is_empty() != *wanted,
-        TextTest::Exact(spec) => match spec.split_once(':') {
-            Some((scheme, value)) => book
-                .identifiers
-                .get(scheme)
-                .is_some_and(|stored| equals_ignoring_case(stored, value)),
-            None => book
-                .identifiers
-                .values()
-                .any(|stored| equals_ignoring_case(stored, spec)),
-        },
-        test => match predicate.raw.split_once(':') {
-            Some((scheme, value)) => {
-                let scheme = scheme.to_ascii_lowercase();
-                book.identifiers
-                    .get(&scheme)
-                    .is_some_and(|stored| match test {
-                        TextTest::Regex(_) => text_test(stored, test),
-                        _ => contains_folded(stored, &super::text::fold(value)),
-                    })
-            }
-            None => book
-                .identifiers
-                .values()
-                .any(|stored| text_test(stored, test)),
-        },
+    if let TextTest::HasValue(wanted) = predicate.text {
+        return book.identifiers.is_empty() != wanted;
+    }
+    match &predicate.identifier {
+        Some(test) => book.identifiers.iter().any(|(scheme, value)| {
+            text_test(scheme, &test.scheme) && text_test(value, &test.value)
+        }),
+        None => book
+            .identifiers
+            .values()
+            .any(|stored| text_test(stored, &predicate.text)),
     }
 }
 
-/// A rating in stars; the stored value is in half-stars.
+/// A rating in whole stars, as Calibre compares them: the stored value is in half-stars, and a
+/// half star is dropped, so `rating:4` also finds books rated four and a half.
 fn stars(half_stars: Option<u8>, predicate: &Predicate) -> bool {
     number(
-        half_stars.map(|half| f64::from(half) / 2.0),
+        half_stars.map(|half| f64::from(half / 2)),
         predicate,
         |text| text.parse::<u8>().ok().map(f64::from),
     )

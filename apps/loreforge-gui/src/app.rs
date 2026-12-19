@@ -6,6 +6,7 @@ use eframe::egui::{self, CentralPanel, MenuBar, Panel, Ui};
 
 use crate::book_list::BookList;
 use crate::library::LibraryState;
+use crate::tag_browser::TagBrowser;
 use crate::theme::Theme;
 
 /// Smallest zoom factor reachable with Ctrl + scroll-wheel.
@@ -23,6 +24,8 @@ pub struct LoreForgeApp {
     library: LibraryState,
     /// What the book list shows of the open library.
     book_list: BookList,
+    /// The open library's categories.
+    tag_browser: TagBrowser,
 }
 
 impl LoreForgeApp {
@@ -53,9 +56,10 @@ impl LoreForgeApp {
         }
         apply_scroll_zoom(&ctx);
         if self.library.poll()
-            && let Some(books) = self.library.books()
+            && let LibraryState::Open(loaded) = &self.library
         {
-            self.book_list = BookList::new(books);
+            self.book_list = BookList::new(&loaded.books);
+            self.tag_browser = TagBrowser::new(&loaded.categories);
         }
 
         Panel::top("menu_bar").show(ui, |ui| {
@@ -77,6 +81,16 @@ impl LoreForgeApp {
                 ui.label(format!("Zoom {:.0}%", ctx.zoom_factor() * 100.0));
             });
         });
+        if let LibraryState::Open(loaded) = &self.library {
+            Panel::left("tag_browser")
+                .resizable(true)
+                .default_size(220.0)
+                .show(ui, |ui| {
+                    if let Some(search) = self.tag_browser.show(ui, &loaded.categories) {
+                        self.book_list.set_search(search, &loaded.books);
+                    }
+                });
+        }
         CentralPanel::default().show(ui, |ui| self.library_view(ui));
     }
 
@@ -109,7 +123,10 @@ impl LoreForgeApp {
             }
             LibraryState::Open(loaded) => {
                 ui.heading(library_name(loaded.library.root()));
-                self.book_list.show(ui, loaded);
+                if self.book_list.show(ui, loaded) {
+                    // A search typed by hand replaces the tag browser's.
+                    self.tag_browser.clear_active();
+                }
             }
             LibraryState::Failed { root, message } => {
                 ui.heading("The library could not be opened");
@@ -238,6 +255,24 @@ mod tests {
         harness.get_by_label("2 books");
         harness.get_by_label("Dune");
         harness.get_by_label("Emma");
+    }
+
+    #[test]
+    fn the_tag_browser_searches_the_book_list() {
+        let folder = crate::library::tests::library_with(&["Dune", "Emma"]);
+        let mut harness = harness();
+        open_and_wait(&mut harness, folder.path());
+
+        harness.get_by_label("Authors (1)").click();
+        harness.run();
+        harness.get_by_label("Test Author (2)").click();
+        harness.run();
+
+        assert_eq!(
+            harness.state().book_list.search(),
+            r#"authors:"=Test Author""#
+        );
+        assert_eq!(harness.state().book_list.shown(), 2);
     }
 
     #[test]

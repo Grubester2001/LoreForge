@@ -222,6 +222,19 @@ const CALIBRE_CASES: &[(&str, &[i64])] = &[
     ("identifiers:true", &[1]),
     ("identifiers:=isbn:9780441013593", &[1]),
     ("identifiers:isbn:=978", &[]),
+    // Probed with Calibre 9.20: a leading `=` or `~` tests the type, and the value has its own.
+    ("identifiers:isb:", &[1]),
+    ("identifiers:=isb:", &[]),
+    ("identifiers:=isbn:", &[1]),
+    ("identifiers:=ISBN:", &[1]),
+    ("identifiers:=isbn:0441", &[1]),
+    ("identifiers:=isbn:=0441", &[]),
+    ("identifiers:=isbn:=9780441013593", &[1]),
+    ("identifiers:~^isb:", &[1]),
+    ("identifiers:~^sbn:", &[]),
+    ("identifiers:isbn:true", &[1]),
+    ("identifiers:=9780441013593", &[1]),
+    ("identifiers:=978044101359", &[]),
     ("isbn:978", &[1]),
     ("978", &[]),
     ("comments:spice", &[1]),
@@ -265,6 +278,19 @@ fn results_match_calibre() {
     for (query, expected) in CALIBRE_CASES {
         assert_eq!(found(&books, query), *expected, "{query}");
     }
+}
+
+#[test]
+fn ratings_compare_in_whole_stars_like_calibre() {
+    // Probed with Calibre 9.20: a book rated 4.5 is found by `rating:4` and `rating:<5`, not by
+    // `rating:>4`, and `rating:4.5` is not a valid number.
+    let mut books = library();
+    books[2].rating = Rating::from_half_stars(9);
+
+    assert!(found(&books, "rating:4").contains(&3));
+    assert!(found(&books, "rating:<5").contains(&3));
+    assert!(!found(&books, "rating:>4").contains(&3));
+    assert!(!found(&books, "rating:4.5").contains(&3));
 }
 
 #[test]

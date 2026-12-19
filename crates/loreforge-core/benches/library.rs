@@ -20,6 +20,7 @@ use loreforge_core::library::calibre::{
     AddOutcome, BulkEdit, CalibreLibrary, DATABASE_FILE, Duplicates, OpenMode, SearchField,
     SearchReplace,
 };
+use loreforge_core::library::categories::categories;
 use loreforge_core::library::ids::BookId;
 use loreforge_core::library::import::{FileNamePattern, NewBook};
 use loreforge_core::library::listing::{Column, Direction, Listing};
@@ -278,6 +279,10 @@ fn bench_listing(
             },
         );
     }
+    // The tag browser counts every author, tag, series... of all 100,000 books.
+    group.bench_function("categories_100k", |b| {
+        b.iter(|| black_box(categories(books)));
+    });
     let query = Query::parse("tag:tag7").expect("valid query");
     group.bench_function("listing_filter_100k_sorted_by_title", |b| {
         let mut listing = Listing::new(books);

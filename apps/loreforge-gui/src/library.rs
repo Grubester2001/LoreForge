@@ -7,6 +7,7 @@ use std::thread;
 
 use eframe::egui;
 use loreforge_core::library::calibre::{CalibreLibrary, LibraryError, OpenMode};
+use loreforge_core::library::categories::{Category, categories};
 use loreforge_core::library::model::Book;
 
 /// An open library and every book in it.
@@ -16,6 +17,8 @@ pub struct LoadedLibrary {
     pub library: CalibreLibrary,
     /// Its books, in the library's order.
     pub books: Vec<Book>,
+    /// The tag browser's categories of those books.
+    pub categories: Vec<Category>,
 }
 
 /// What the window knows about its library.
@@ -131,7 +134,12 @@ impl LibraryState {
 fn load(root: &Path) -> Result<LoadedLibrary, LibraryError> {
     let library = CalibreLibrary::open(root, OpenMode::ReadWrite)?;
     let books = library.books()?;
-    Ok(LoadedLibrary { library, books })
+    let categories = categories(&books);
+    Ok(LoadedLibrary {
+        library,
+        books,
+        categories,
+    })
 }
 
 /// `error` and each of its causes, joined with ": ".

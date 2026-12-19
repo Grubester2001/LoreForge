@@ -39,6 +39,7 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["env-filter", "fmt", "std"] }
 unicode-normalization = "0.1"
 uuid = { version = "1", features = ["v4"] }
+foldhash = "0.2"
 
 [dev-dependencies]
 criterion = "0.8"

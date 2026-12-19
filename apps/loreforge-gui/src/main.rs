@@ -12,6 +12,7 @@ mod book_list;
 mod cover_grid;
 mod covers;
 mod library;
+mod tag_browser;
 mod theme;
 
 use std::path::PathBuf;

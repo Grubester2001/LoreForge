@@ -91,6 +91,12 @@ All notable changes to LoreForge are recorded here. The format follows
   reverses the order. Covers are decoded into thumbnails on background threads, only for the
   rows on screen and at most 16 at a time, and at most 384 thumbnails are kept, the ones drawn
   longest ago dropped first; books without a cover show their title on a blank one.
+- A tag browser beside the book list: authors, languages, series, formats, publishers, ratings,
+  tags and identifier types, each with how many books have it, in Calibre's order and closed at
+  first. A click on an entry searches for its books (e.g. `authors:"=Frank Herbert"`), a second
+  click lists every book again. Open categories are drawn row by row, so a category of tens of
+  thousands of authors scrolls smoothly. `loreforge_core::library::categories` counts them on
+  every core (19 ms for 100,000 books, done while the library loads).
 - `loreforge_core::library::listing::Listing`: the sorted, filtered book list behind the table,
   holding positions rather than books and sorting on every core. With 100,000 books a sort takes
   1.2 to 2.9 ms and a search 0.5 ms.
@@ -322,6 +328,12 @@ All notable changes to LoreForge are recorded here. The format follows
 
 ### Fixed
 
+- Searches for identifiers follow Calibre: a leading `=` or `~` tests the identifier's type
+  (exactly or by regular expression; by substring without one) and the value has its own
+  `=`, `~`, `true` or `false`, a substring by default. So `identifiers:"=isbn:"` finds every
+  book with an ISBN and `identifiers:isb:` matches the isbn type, where both found nothing.
+- Ratings are searched in whole stars as in Calibre, so `rating:4` also finds books rated four
+  and a half, and `rating:>4` does not.
 - Author sorts skip bracketed text (`[...]`, `{...}` and nested brackets as well as
   parentheses) and keep names with fewer than two words outside brackets as they are, as
   Calibre does.

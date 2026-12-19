@@ -83,15 +83,36 @@ impl BookList {
         self.listing.rows().len()
     }
 
+    /// The text in the search field.
+    #[cfg(test)]
+    pub fn search(&self) -> &str {
+        &self.search
+    }
+
+    /// Search for `text`, as if it had been typed into the search field.
+    ///
+    /// # Arguments
+    ///
+    /// * `text` - The search; empty lists every book.
+    /// * `books` - The slice the list was made from.
+    pub fn set_search(&mut self, text: String, books: &[Book]) {
+        self.search = text;
+        self.apply_search(books);
+    }
+
     /// Draw the tool bar and the table or grid into `ui`.
     ///
     /// # Arguments
     ///
     /// * `ui` - The region to fill.
     /// * `loaded` - The library the list was made from.
-    pub fn show(&mut self, ui: &mut Ui, loaded: &LoadedLibrary) {
+    ///
+    /// # Returns
+    ///
+    /// Whether the search was edited in the search field this frame.
+    pub fn show(&mut self, ui: &mut Ui, loaded: &LoadedLibrary) -> bool {
         let books = &loaded.books;
-        self.tool_bar(ui, books);
+        let edited = self.tool_bar(ui, books);
         ui.add_space(4.0);
         match self.view {
             View::Table => self.table(ui, books),
@@ -105,11 +126,15 @@ impl BookList {
                 }
             }
         }
+        edited
     }
 
     /// The view switch, the sort choice for the grid (the table sorts by its headings), the
     /// search field, and the reason the search is invalid if it is.
-    fn tool_bar(&mut self, ui: &mut Ui, books: &[Book]) {
+    ///
+    /// Returns whether the search was edited.
+    fn tool_bar(&mut self, ui: &mut Ui, books: &[Book]) -> bool {
+        let mut edited = false;
         ui.horizontal(|ui| {
             ui.selectable_value(&mut self.view, View::Table, "Table");
             ui.selectable_value(&mut self.view, View::Grid, "Grid");
@@ -124,11 +149,13 @@ impl BookList {
             // The field fills the row; an error message, if any, gets a row of its own.
             if ui.add(field).changed() {
                 self.apply_search(books);
+                edited = true;
             }
         });
         if let Some(error) = &self.search_error {
             ui.colored_label(ui.visuals().error_fg_color, error);
         }
+        edited
     }
 
     /// A menu of the columns to sort by and a button that reverses the order.
@@ -386,7 +413,9 @@ mod tests {
             _folder: folder,
         };
         let mut harness = Harness::new_ui_state(
-            |ui, fixture: &mut Fixture| fixture.list.show(ui, &fixture.loaded),
+            |ui, fixture: &mut Fixture| {
+                fixture.list.show(ui, &fixture.loaded);
+            },
             fixture,
         );
         harness.run();

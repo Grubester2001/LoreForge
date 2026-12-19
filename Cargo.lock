@@ -2749,6 +2749,7 @@ dependencies = [
  "deunicode",
  "dirs",
  "fancy-regex",
+ "foldhash 0.2.0",
  "indexmap",
  "isolang",
  "jiff",

@@ -55,6 +55,20 @@ pub(super) struct Predicate {
     pub(super) text: TextTest,
     /// A comparison operator and the value after it, for numbers and dates.
     pub(super) comparison: Option<(Comparison, String)>,
+    /// For `identifiers:type:value`, the separate tests of the type and the value. (Boxed, as
+    /// it is rare: other predicates then carry only a null pointer.)
+    pub(super) identifier: Option<Box<IdentifierTest>>,
+}
+
+/// How `identifiers:` tests a `type:value` search, as Calibre does: a leading `=` or `~` tests
+/// the type (exactly, or by regular expression; by substring without one), and the value has
+/// its own `=`, `~`, `true` or `false`, a substring by default, so an empty value matches any.
+#[derive(Debug, Clone)]
+pub(super) struct IdentifierTest {
+    /// The test of the identifier's type, e.g. `isbn`.
+    pub(super) scheme: TextTest,
+    /// The test of its value.
+    pub(super) value: TextTest,
 }
 
 /// How a text field is tested.
@@ -210,10 +224,13 @@ fn any_item(items: &[CategoryItem]) -> Expr {
                 None => sets.push((field, HashSet::from([value]))),
             }
         } else {
-            singles.push(Expr::Term(Term {
-                field,
-                predicate: exact(&item.value),
-            }));
+            let mut predicate = exact(&item.value);
+            if field == Field::Identifiers {
+                // An item whose value part is an invalid regular expression simply compares
+                // whole values.
+                predicate.identifier = identifier_test(&predicate.raw).ok().flatten();
+            }
+            singles.push(Expr::Term(Term { field, predicate }));
         }
     }
     let mut operands: Vec<Expr> = sets
@@ -225,6 +242,7 @@ fn any_item(items: &[CategoryItem]) -> Expr {
                     raw: String::new(),
                     text: TextTest::OneOf(set),
                     comparison: None,
+                    identifier: None,
                 },
             })
         })
@@ -239,6 +257,7 @@ fn exact(value: &str) -> Predicate {
         raw: format!("={value}"),
         text: TextTest::Exact(lowercase(value).into_owned()),
         comparison: Some((Comparison::Equal, value.to_owned())),
+        identifier: None,
     }
 }
 
@@ -450,10 +469,11 @@ fn term(text: &str, colon: Option<usize>) -> Result<Term, SearchError> {
         && let Some(field) = Field::from_name(&text[..colon])
     {
         let value = &text[colon + 1..];
-        return Ok(Term {
-            predicate: predicate(value)?,
-            field,
-        });
+        let mut predicate = predicate(value)?;
+        if field == Field::Identifiers {
+            predicate.identifier = identifier_test(value)?;
+        }
+        return Ok(Term { field, predicate });
     }
     Ok(Term {
         field: Field::All,
@@ -471,11 +491,7 @@ fn predicate(value: &str) -> Result<Predicate, SearchError> {
     } else if let Some(exact) = value.strip_prefix('=') {
         TextTest::Exact(exact.to_lowercase())
     } else if let Some(pattern) = value.strip_prefix('~') {
-        let regex = regex::RegexBuilder::new(pattern)
-            .case_insensitive(true)
-            .build()
-            .map_err(|error| SearchError::Regex(error.to_string()))?;
-        TextTest::Regex(regex)
+        TextTest::Regex(regex(pattern)?)
     } else {
         TextTest::Contains(fold(value.strip_prefix('\\').unwrap_or(value)).into_owned())
     };
@@ -483,7 +499,41 @@ fn predicate(value: &str) -> Result<Predicate, SearchError> {
         raw: value.to_owned(),
         text,
         comparison: comparison(value),
+        identifier: None,
     })
+}
+
+/// A case-insensitive regular expression.
+fn regex(pattern: &str) -> Result<Regex, SearchError> {
+    regex::RegexBuilder::new(pattern)
+        .case_insensitive(true)
+        .build()
+        .map_err(|error| SearchError::Regex(error.to_string()))
+}
+
+/// The type and value tests of an `identifiers:` search value (see [`IdentifierTest`]), or
+/// `None` if it has no `type:` part.
+fn identifier_test(value: &str) -> Result<Option<Box<IdentifierTest>>, SearchError> {
+    let (mode, rest) = match value.as_bytes().first() {
+        Some(&mode @ (b'=' | b'~')) => (Some(mode), &value[1..]),
+        _ => (None, value),
+    };
+    let Some((scheme, wanted)) = rest.split_once(':') else {
+        return Ok(None);
+    };
+    let scheme = match mode {
+        Some(b'=') => TextTest::Exact(scheme.to_lowercase()),
+        Some(_) => TextTest::Regex(regex(scheme)?),
+        None => TextTest::Contains(fold(scheme).into_owned()),
+    };
+    // An empty value (`isbn:`) asks only for the type, where an empty substring elsewhere
+    // matches nothing.
+    let value = if wanted.is_empty() {
+        TextTest::HasValue(true)
+    } else {
+        predicate(wanted)?.text
+    };
+    Ok(Some(Box::new(IdentifierTest { scheme, value })))
 }
 
 /// Split a leading comparison operator off a value (no operator means "equal").
