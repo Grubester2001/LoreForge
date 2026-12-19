@@ -8,11 +8,12 @@
 pub mod generate;
 pub(crate) mod opf;
 pub(crate) mod page;
+#[cfg(feature = "render")]
+pub(crate) mod render;
 
 use std::borrow::Cow;
 use std::io::Cursor;
 
-use image::codecs::jpeg::JpegEncoder;
 use image::imageops::FilterType;
 use image::{DynamicImage, ImageReader, Rgb, RgbImage};
 
@@ -336,13 +337,22 @@ pub(crate) fn jpeg_within(
 
 /// `image` saved as JPEG at `quality` (1 to 100; Calibre saves covers at [`JPEG_QUALITY`]).
 ///
+/// The encoder uses the processor's vector instructions where it has them (AVX2 on x86-64),
+/// several times faster than the `image` crate's.
+///
 /// # Errors
 ///
-/// [`FormatError::Image`] if encoding fails.
+/// [`FormatError::Image`] if the image is over 65,535 pixels on a side (JPEG's limit) or
+/// encoding fails.
 pub(crate) fn encode_jpeg(image: &RgbImage, quality: u8) -> Result<Vec<u8>, FormatError> {
-    let mut out = Vec::new();
-    image
-        .write_with_encoder(JpegEncoder::new_with_quality(&mut out, quality))
+    let too_large =
+        |_| FormatError::Image(format!("{:?} is too large for JPEG", image.dimensions()));
+    let width = u16::try_from(image.width()).map_err(too_large)?;
+    let height = u16::try_from(image.height()).map_err(too_large)?;
+    // About one byte per pixel at quality 90 is a generous first allocation.
+    let mut out = Vec::with_capacity(image.as_raw().len() / 3);
+    jpeg_encoder::Encoder::new(&mut out, quality)
+        .encode(image.as_raw(), width, height, jpeg_encoder::ColorType::Rgb)
         .map_err(|error| FormatError::Image(error.to_string()))?;
     Ok(out)
 }

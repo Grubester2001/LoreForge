@@ -1,5 +1,6 @@
 //! Unit tests for cover images: recognising formats, Calibre's JPEG conversion, and links.
 
+use image::codecs::jpeg::JpegEncoder;
 use image::{ImageFormat as Encoding, Rgba, RgbaImage};
 
 use super::*;

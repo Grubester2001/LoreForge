@@ -2,9 +2,10 @@
 //!
 //! The package's raster cover comes first, its bytes taken as they are. Without one (or when
 //! its entry is missing), the first spine item stands in: as it is if it is a JPEG image, else
-//! the image of a title page that is nothing but a picture. Calibre renders any other first
-//! page to an image; LoreForge has no HTML renderer and reports no cover then. A cover listed as
-//! encrypted (other than font obfuscation) is never read.
+//! the image of a title page that is nothing but a picture. Any other first page is drawn as a
+//! picture (see [`crate::cover::render`]) when LoreForge is built with the `render` feature (on by
+//! default); without it the book has no cover then. A cover listed as encrypted (other than font
+//! obfuscation) is never read.
 
 use std::io::{Read, Seek};
 
@@ -92,6 +93,34 @@ pub(super) fn cover<R: Read + Seek>(
             return Ok(Some(Cover::new(data)));
         }
     }
+    first_page_drawn(archive, &page_name, &page)
+}
+
+/// The first page `page`, the entry `page_name` of `archive`, drawn as a cover.
+///
+/// Calibre draws any first page that is not already a cover picture, whatever it holds: text,
+/// an image that is missing or not a raster picture, or an image file other than a JPEG.
+#[cfg(feature = "render")]
+fn first_page_drawn<R: Read + Seek>(
+    archive: &mut ZipArchive<R>,
+    page_name: &str,
+    page: &[u8],
+) -> Result<Option<Cover>, FormatError> {
+    crate::cover::render::render_page(page, page_name, |name| entry_bytes(archive, name))
+        .map(|jpeg| Some(Cover::new(jpeg)))
+}
+
+/// Without the renderer, a first page that is not a picture gives no cover.
+#[cfg(not(feature = "render"))]
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "the same signature as the renderer's version"
+)]
+fn first_page_drawn<R: Read + Seek>(
+    _archive: &mut ZipArchive<R>,
+    _page_name: &str,
+    _page: &[u8],
+) -> Result<Option<Cover>, FormatError> {
     Ok(None)
 }
 
@@ -232,10 +261,17 @@ mod tests {
         );
 
         let text_page = package("2.0", "", PAGE_ITEM, r#"<itemref idref="p"/>"#);
-        assert_eq!(
-            cover_of(&text_page, &[("OEBPS/text/p.xhtml", b"<p>Chapter 1</p>")]),
-            None
-        );
+        let drawn = cover_of(&text_page, &[("OEBPS/text/p.xhtml", b"<p>Chapter 1</p>")]);
+        if cfg!(feature = "render") {
+            let drawn = drawn.expect("the first page drawn");
+            assert_eq!(
+                Cover::new(drawn).format(),
+                Some(ImageFormat::Jpeg),
+                "drawn as Calibre draws pages"
+            );
+        } else {
+            assert_eq!(drawn, None);
+        }
     }
 
     #[test]

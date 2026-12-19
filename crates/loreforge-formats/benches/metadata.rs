@@ -11,7 +11,8 @@
 //! HTML: reading the header of a 20 MB book (Calibre reads only its start). For TXTZ: reading
 //! and rewriting the package document of an archive holding 20 MB of text. Cover benchmarks
 //! read a 600 by 800 JPEG cover from the 20 MB EPUB, MOBI, FB2 (base64), CBZ and DOCX files,
-//! draw a 600 by 800 cover, and make thumbnails of 64 covers of 1200 by 1800 (and check that 64
+//! draw a 600 by 800 cover, draw the styled title page of an EPUB without a cover image (with
+//! the `render` feature), and make thumbnails of 64 covers of 1200 by 1800 (and check that 64
 //! thumbnails are current). The import benchmark reads 100 books to add, each an EPUB with a
 //! cover and a TXT file.
 //!
@@ -559,6 +560,45 @@ fn text_benchmarks(criterion: &mut Criterion) {
     });
 }
 
+/// Write an EPUB at `path` with no cover image, whose first page is a title page with a
+/// stylesheet and a 600 by 800 picture.
+#[cfg(feature = "render")]
+fn build_title_page_epub(path: &Path) {
+    let entries: [(&str, Vec<u8>); 5] = [
+        (
+            "META-INF/container.xml",
+            br#"<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#.to_vec(),
+        ),
+        (
+            "OEBPS/content.opf",
+            br#"<?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf" version="2.0" unique-identifier="id"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Dune</dc:title><dc:identifier id="id">x</dc:identifier></metadata><manifest><item id="t" href="text/title.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="t"/></spine></package>"#.to_vec(),
+        ),
+        (
+            "OEBPS/text/title.xhtml",
+            br#"<?xml version="1.0" encoding="utf-8"?><html xmlns="http://www.w3.org/1999/xhtml"><head><title>Dune</title><link rel="stylesheet" type="text/css" href="../styles/book.css"/></head><body><h1>Dune</h1><p class="author">Frank Herbert</p><img src="../images/sand.jpg" alt=""/><p>A stunning blend of adventure and mysticism, environmentalism and politics.</p></body></html>"#.to_vec(),
+        ),
+        (
+            "OEBPS/styles/book.css",
+            b"h1 { text-align: center; font-size: 3em; margin-top: 2em }
+              .author { text-align: center; font-style: italic }
+              img { display: block; margin: 1em auto; max-width: 60% }"
+                .to_vec(),
+        ),
+        ("OEBPS/images/sand.jpg", jpeg(600, 800)),
+    ];
+    let mut writer = ZipWriter::new(std::fs::File::create(path).expect("create EPUB"));
+    let stored = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+    writer.start_file("mimetype", stored).expect("entry");
+    writer.write_all(b"application/epub+zip").expect("write");
+    for (name, data) in entries {
+        writer
+            .start_file(name, SimpleFileOptions::default())
+            .expect("entry");
+        writer.write_all(&data).expect("write");
+    }
+    writer.finish().expect("finish EPUB");
+}
+
 /// Drawing a cover, and thumbnails of a library's covers.
 fn cover_benchmarks(criterion: &mut Criterion) {
     criterion.bench_function("generate_cover", |bench| {
@@ -569,6 +609,14 @@ fn cover_benchmarks(criterion: &mut Criterion) {
     });
 
     let folder = tempfile::tempdir().expect("temp dir");
+    #[cfg(feature = "render")]
+    {
+        let book = folder.path().join("title_page.epub");
+        build_title_page_epub(&book);
+        criterion.bench_function("epub_draw_title_page", |bench| {
+            bench.iter(|| epub::read_cover(black_box(&book)));
+        });
+    }
     let picture = jpeg(1200, 1800);
     let covers: Vec<(BookId, PathBuf)> = (0..64)
         .map(|id| {

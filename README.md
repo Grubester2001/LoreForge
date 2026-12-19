@@ -12,8 +12,9 @@ categories, and add books dropped into a watched folder. Phase 2 (metadata) has 
 `loreforge-formats` reads and writes the metadata embedded in EPUB, PDF, MOBI, AZW3, CBZ, FB2, DOCX,
 TXTZ and HTMLZ files, and reads CBR comics and the metadata Calibre finds in plain TXT and HTML
 books. It also extracts the cover image of EPUB, MOBI, AZW3, CBZ, CBR, CB7, FB2, DOCX, TXTZ and
-HTMLZ books, choosing the same picture Calibre does, draws the first page of PDFs as their cover,
-draws covers for books without one, and keeps a folder of cover thumbnails, made in parallel.
+HTMLZ books, choosing the same picture Calibre does, draws the first page of PDFs as their cover
+(and, like Calibre, the first page of EPUBs without a cover picture, with a built-in HTML and CSS
+engine), draws covers for books without one, and keeps a folder of cover thumbnails, made in parallel.
 `loreforge-sources` downloads metadata and covers from Google Books and Open Library, ranking and
 merging the matches the way Calibre does. Books can be edited in bulk, and metadata can be read from
 file names with Calibre-style patterns when books are added, together with the metadata and cover
@@ -106,8 +107,8 @@ Calibre's `ebook-meta`, found next to `calibredb`. Set `LOREFORGE_REAL_BOOKS` to
 own books to check every EPUB and PDF in it as well, and MOBI, AZW3, joint MOBI/KF8, FB2, DOCX,
 TXT, TXTZ and HTMLZ files that Calibre's `ebook-convert` makes from each EPUB; the tests work on
 temporary copies. The cover tests check that each format's cover matches the one `ebook-meta
---get-cover` saves (for PDFs, which another renderer draws, the same size and nearly the same
-picture), and the import tests compare the metadata read for adding books with
+--get-cover` saves (for PDFs and drawn EPUB pages, which another renderer draws, the same size
+and nearly the same picture), and the import tests compare the metadata read for adding books with
 Calibre's `metadata_from_formats` and `calibredb add`:
 
 ```sh
@@ -153,6 +154,11 @@ Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or
 Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in
 LoreForge by you, as defined in the Apache-2.0 license, shall be dual licensed as above, without any
 additional terms or conditions.
+
+The `render` feature of `loreforge-formats` (on by default) draws EPUB title pages with Blitz and
+Vello (MIT or Apache-2.0) and Servo's CSS crates (Stylo, `selectors`, `cssparser` and their
+helpers), which are under the [Mozilla Public License 2.0](https://mozilla.org/MPL/2.0/); their
+source is published on crates.io. Build with `--no-default-features` to leave them out.
 
 Generated covers are set in Ubuntu Light, taken from the `epaint_default_fonts` crate and
 licensed under the [Ubuntu Font Licence 1.0](https://ubuntu.com/legal/font-licence).

@@ -768,6 +768,131 @@ fn pdf_covers_match_calibre() {
     assert!(found.is_empty(), "{}", found.join("\n"));
 }
 
+/// Crafted EPUBs whose first page Calibre draws: a name and the book.
+fn drawn_page_cases() -> Cases {
+    let xhtml = |head: &str, body: &str| {
+        format!(
+            r#"<?xml version="1.0" encoding="utf-8"?><html xmlns="http://www.w3.org/1999/xhtml"><head><title>Title</title>{head}</head><body>{body}</body></html>"#
+        )
+        .into_bytes()
+    };
+    let one_page = |href: &str, kind: &str, extra: Vec<(&'static str, Vec<u8>)>| {
+        epub_book(
+            "2.0",
+            ["", &item("p", href, kind), r#"<itemref idref="p"/>"#],
+            extra,
+        )
+    };
+    let title = xhtml(
+        r#"<link rel="stylesheet" type="text/css" href="../styles/title.css"/>"#,
+        r#"<h1 class="t">The Time Machine</h1><p class="a">H. G. Wells</p><img src="../images/mark.png" alt=""/><p>A plain paragraph of body text, long enough to wrap across more than one line of the page.</p>"#,
+    );
+    let style = b"h1.t { color: #a00; text-align: center; margin-top: 3em }
+        p.a { text-align: center; font-style: italic }"
+        .to_vec();
+    let lines = (0..200).fold(String::new(), |mut lines, line| {
+        // `write!` to a `String` cannot fail.
+        let _ = write!(lines, "<p>Line {line}</p>");
+        lines
+    });
+    vec![
+        (
+            "styled_title",
+            one_page(
+                "text/title.xhtml",
+                "application/xhtml+xml",
+                vec![
+                    ("OEBPS/text/title.xhtml", title),
+                    ("OEBPS/styles/title.css", style),
+                    ("OEBPS/images/mark.png", picture(120, 40, 50, Encoding::Png)),
+                ],
+            ),
+        ),
+        (
+            "coloured",
+            one_page(
+                "p.xhtml",
+                "application/xhtml+xml",
+                vec![(
+                    "OEBPS/p.xhtml",
+                    xhtml("", r#"<div style="background: #246; height: 300px"></div>"#),
+                )],
+            ),
+        ),
+        (
+            "empty",
+            one_page(
+                "p.xhtml",
+                "application/xhtml+xml",
+                vec![("OEBPS/p.xhtml", xhtml("", ""))],
+            ),
+        ),
+        (
+            "tall",
+            one_page(
+                "p.xhtml",
+                "application/xhtml+xml",
+                vec![("OEBPS/p.xhtml", xhtml("", &lines))],
+            ),
+        ),
+        (
+            "svg_file",
+            one_page(
+                "c.svg",
+                "image/svg+xml",
+                vec![(
+                    "OEBPS/c.svg",
+                    br##"<svg xmlns="http://www.w3.org/2000/svg" width="300" height="200"><rect width="300" height="200" fill="#0a0"/></svg>"##.to_vec(),
+                )],
+            ),
+        ),
+        (
+            "png_file",
+            one_page(
+                "c.png",
+                "image/png",
+                vec![("OEBPS/c.png", picture(300, 400, 60, Encoding::Png))],
+            ),
+        ),
+        (
+            "large_png_file",
+            one_page(
+                "c.png",
+                "image/png",
+                vec![("OEBPS/c.png", picture(1600, 900, 70, Encoding::Png))],
+            ),
+        ),
+    ]
+}
+
+/// How much, on average per colour channel, LoreForge's drawing of a book page may differ from
+/// Calibre's (another engine, which sets text in other fonts).
+const MAX_PAGE_DIFFERENCE: f64 = 3.0;
+
+#[test]
+#[ignore = "needs Calibre: set LOREFORGE_CALIBREDB"]
+fn drawn_first_pages_match_calibre() {
+    let folder = tempfile::tempdir().expect("temp dir");
+    let mut found = Vec::new();
+    for (name, data) in drawn_page_cases() {
+        let path = folder.path().join(format!("{name}.epub"));
+        std::fs::write(&path, data).expect("write the book");
+        let ours = epub::read_cover(&path)
+            .expect("LoreForge reads the cover")
+            .map(Cover::into_data);
+        let calibre = calibre_cover(&path).expect("Calibre draws the first page");
+        let Some(ours) = ours else {
+            found.push(format!("{name}: no cover drawn"));
+            continue;
+        };
+        let difference = picture_difference(&ours, &calibre);
+        if !difference.is_some_and(|difference| difference <= MAX_PAGE_DIFFERENCE) {
+            found.push(format!("{name}: difference {difference:?}"));
+        }
+    }
+    assert!(found.is_empty(), "{}", found.join("\n"));
+}
+
 /// Convert `source` with `ebook-convert` to `target`.
 fn convert(source: &Path, target: &Path) {
     let output = Command::new(calibre_tool("ebook-convert"))

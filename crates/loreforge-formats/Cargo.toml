@@ -14,10 +14,31 @@ bench = false
 [lints]
 workspace = true
 
+[features]
+default = ["render"]
+# Draws an EPUB's first page as its cover when the book has no cover image, as Calibre does.
+render = [
+    "dep:anyrender",
+    "dep:anyrender_vello_cpu",
+    "dep:blitz-dom",
+    "dep:blitz-html",
+    "dep:blitz-paint",
+    "dep:blitz-traits",
+]
+
 [dependencies]
 # Draws the text of generated covers.
 ab_glyph = { version = "0.2.33", default-features = false, features = ["std"] }
 aes = "0.9.4"
+# The scene interface and the pure-Rust CPU rasterizer that paints rendered pages.
+anyrender = { version = "0.16", optional = true }
+anyrender_vello_cpu = { version = "0.20", default-features = false, optional = true }
+# A pure-Rust HTML and CSS engine (Stylo styles, Taffy layout, Parley text), for title pages.
+# Its betas change their interfaces, so the version is pinned.
+blitz-dom = { version = "=0.3.0-beta.8", default-features = false, features = ["floats", "svg", "system-fonts", "woff"], optional = true }
+blitz-html = { version = "=0.3.0-beta.8", default-features = false, optional = true }
+blitz-paint = { version = "=0.3.0-beta.8", default-features = false, features = ["svg"], optional = true }
+blitz-traits = { version = "=0.3.0-beta.8", default-features = false, optional = true }
 # FB2 books name their text encoding, often a Cyrillic code page such as Windows-1251.
 encoding_rs = "0.8"
 # The Ubuntu Light typeface (Ubuntu Font Licence) the interface already ships, for generated covers.
@@ -29,6 +50,8 @@ hayro = "0.10"
 html5gum = "0.9.2"
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "gif", "bmp", "webp"] }
 imagesize = "0.15.0"
+# Saves covers as JPEG, with vector instructions where the processor has them; pure Rust.
+jpeg-encoder = { version = "0.7.1", features = ["simd"] }
 # English names (lower case) for languages written out, as Calibre accepts them.
 isolang = "2"
 jiff = "1"

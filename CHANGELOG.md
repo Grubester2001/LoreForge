@@ -124,6 +124,16 @@ All notable changes to LoreForge are recorded here. The format follows
 - `egui_kittest` tests cover every view of the desktop app (shell, table, grid, tag browser,
   details, editor, jobs panel), including one that draws them all at once in each of the four
   themes with egui's screen-reader check on every frame.
+- EPUB title-page covers: an EPUB with no cover picture gets its first page drawn as its cover,
+  as Calibre draws it (an A4 window 1240 by 1752 pixels, saved as a JPEG at quality 90), by
+  Blitz, a pure-Rust HTML and CSS engine. The page's stylesheets, images and fonts are read from
+  the book; like the browser Calibre uses, the page is treated by its extension (XHTML, HTML, an
+  SVG image, plain text, or a raster image, which Calibre draws as the empty image viewer).
+  Checked against Calibre 9.20 with crafted pages (mean difference per colour channel at most
+  1, the text being set in the computer's own fonts) and chapters of real books. Drawing a
+  styled title page takes about 26 ms. The `render` feature of `loreforge-formats`, on by
+  default, includes the engine (about 18 MB of the release binary); without it such books have
+  no cover, as before.
 - `CalibreLibrary::edit_book` saves a `BookEdit` of any of a book's standard fields in one
   transaction, renaming its folder and rewriting its backup once.
 - `loreforge_core::library::listing::Listing`: the sorted, filtered book list behind the table,
@@ -330,6 +340,9 @@ All notable changes to LoreForge are recorded here. The format follows
 
 ### Changed
 
+- Covers are saved as JPEG with the `jpeg-encoder` crate, which uses vector instructions where
+  the processor has them: drawing a generated cover is about 40% faster and a PDF cover about
+  15% faster.
 - `import::scan_folder` and `import::group_files` take the `FileNamePattern` to read file
   names with; `import::guess_from_file_name` is replaced by `FileNamePattern::read`.
   `AutoAddOptions` holds the pattern too, so `CalibreLibrary::auto_add` takes the options by
