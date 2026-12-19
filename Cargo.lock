@@ -3278,6 +3278,7 @@ dependencies = [
  "encoding_rs",
  "epaint_default_fonts",
  "flate2",
+ "fontique 0.14.0",
  "hayro",
  "html5gum",
  "image",

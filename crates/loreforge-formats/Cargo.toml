@@ -24,6 +24,7 @@ render = [
     "dep:blitz-html",
     "dep:blitz-paint",
     "dep:blitz-traits",
+    "dep:fontique",
 ]
 
 [dependencies]
@@ -76,6 +77,12 @@ tracing = "0.1"
 unrar-ng = "0.7.7"
 # Only the codecs EPUB and CBZ files use: stored, and deflate through the pure-Rust zlib-rs.
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+
+# Blitz finds fonts with fontique, which on Linux reaches fontconfig. The desktop app's eframe loads
+# fontconfig at run time (`dlopen`), and Cargo builds the shared fontconfig binding one way only,
+# so Blitz's fontique must load it the same way.
+[target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies]
+fontique = { version = "0.14", default-features = false, features = ["fontconfig-dlopen", "system"], optional = true }
 
 [dev-dependencies]
 criterion = "0.8"
