@@ -22,8 +22,10 @@ inside each file. Bulk edits include Calibre's search and replace, with regular 
 (desktop app) has started: the app opens a Calibre library in the background and lists its books
 in a sortable, searchable table or a grid of covers, both smooth at 100,000 books, beside a tag
 browser of its authors, series, tags and more; the selected book's details show alongside, and
-its metadata can be edited. Books are added as background jobs listed in a jobs panel. Preferences persist between runs, and the main actions have
-keyboard shortcuts. The roadmap and checklist live in the shared LoreForge Roadmap & Checklist document.
+its metadata can be edited. Books are added as background jobs listed in a jobs panel.
+Preferences persist between runs, and the main actions have keyboard shortcuts. Phase 4 (e-book
+viewer) has started: EPUBs open in a reader window that lays out each chapter with a built-in
+HTML and CSS engine and scrolls through the book. The roadmap and checklist live in the shared LoreForge Roadmap & Checklist document.
 
 ## Platforms
 
@@ -55,6 +57,12 @@ cargo build --release -p loreforge-gui # optimized binary: target/release/lorefo
 
 - **Themes:** View menu: Dark (default), Light, Dark Blue, Gray.
 - **Zoom:** Ctrl + scroll wheel, or Ctrl +, Ctrl - and Ctrl 0 to reset.
+- **Reading:** select a book with an EPUB and press `V` (or "Read" in the details panel). In
+  the reader, scroll or use Page Down, Space and Page Up to move through the book, Left and Right
+  for the previous and next chapter, and Home and End for the start and end of a chapter.
+- **Shortcuts:** `A` adds books, `E` edits the selected book, `V` reads it, Ctrl+F searches,
+  Ctrl+G switches between the table and the cover grid, Ctrl+J shows the jobs panel and Ctrl+O
+  opens a library.
 
 ## Configuration
 
@@ -155,7 +163,7 @@ Unless you explicitly state otherwise, any contribution intentionally submitted 
 LoreForge by you, as defined in the Apache-2.0 license, shall be dual licensed as above, without any
 additional terms or conditions.
 
-The `render` feature of `loreforge-formats` (on by default) draws EPUB title pages with Blitz and
+The `render` feature of `loreforge-formats` (on by default) draws EPUB pages with Blitz and
 Vello (MIT or Apache-2.0) and Servo's CSS crates (Stylo, `selectors`, `cssparser` and their
 helpers), which are under the [Mozilla Public License 2.0](https://mozilla.org/MPL/2.0/); their
 source is published on crates.io. Build with `--no-default-features` to leave them out.

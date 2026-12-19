@@ -1,6 +1,6 @@
 //! Keyboard shortcuts, following Calibre's where it has one: `A` adds books, `E` edits the
-//! selected book's metadata, Ctrl+F searches. Shortcuts without Ctrl are ignored while a text
-//! box has the keyboard, so typing a title never triggers them.
+//! selected book's metadata, `V` views (reads) it, Ctrl+F searches. Shortcuts without Ctrl are
+//! ignored while a text box has the keyboard, so typing a title never triggers them.
 
 use eframe::egui::{self, Key, KeyboardShortcut, Modifiers};
 
@@ -13,6 +13,8 @@ pub enum Action {
     AddBooks,
     /// Edit the selected book's metadata.
     EditMetadata,
+    /// Open the selected book in the reader.
+    ReadBook,
     /// Put the cursor in the search field.
     FocusSearch,
     /// Switch between the table and the cover grid.
@@ -26,7 +28,7 @@ pub enum Action {
 }
 
 /// Every shortcut and its action.
-const SHORTCUTS: [(Action, KeyboardShortcut); 8] = [
+const SHORTCUTS: [(Action, KeyboardShortcut); 9] = [
     (
         Action::OpenLibrary,
         KeyboardShortcut::new(Modifiers::COMMAND, Key::O),
@@ -38,6 +40,10 @@ const SHORTCUTS: [(Action, KeyboardShortcut); 8] = [
     (
         Action::EditMetadata,
         KeyboardShortcut::new(Modifiers::NONE, Key::E),
+    ),
+    (
+        Action::ReadBook,
+        KeyboardShortcut::new(Modifiers::NONE, Key::V),
     ),
     (
         Action::FocusSearch,

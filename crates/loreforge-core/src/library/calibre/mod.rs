@@ -267,6 +267,40 @@ impl CalibreLibrary {
         &self.root
     }
 
+    /// Where `book`'s file in `format` is stored, or `None` if the book has no file in that
+    /// format.
+    ///
+    /// # Arguments
+    ///
+    /// * `book` - A book loaded from this library.
+    /// * `format` - A format name in any case, e.g. "EPUB" or "epub".
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use std::path::Path;
+    ///
+    /// use loreforge_core::library::calibre::{CalibreLibrary, OpenMode};
+    ///
+    /// let library = CalibreLibrary::open(Path::new("Calibre Library"), OpenMode::ReadOnly)?;
+    /// for book in library.books()? {
+    ///     if let Some(path) = library.file_path(&book, "epub") {
+    ///         println!("{}", path.display());
+    ///     }
+    /// }
+    /// # Ok::<(), loreforge_core::library::calibre::LibraryError>(())
+    /// ```
+    #[must_use]
+    pub fn file_path(&self, book: &crate::library::model::Book, format: &str) -> Option<PathBuf> {
+        let file = book
+            .files
+            .iter()
+            .find(|file| file.format.eq_ignore_ascii_case(format))?;
+        // Calibre names files by the lower-case format: `Title - Author.epub`.
+        let name = format!("{}.{}", file.file_stem, file.format.to_ascii_lowercase());
+        Some(self.root.join(&book.path).join(name))
+    }
+
     /// The mode the library is actually open in (see [`Self::open`]).
     #[must_use]
     pub const fn mode(&self) -> OpenMode {
@@ -380,6 +414,29 @@ pub(crate) mod test_support {
 mod tests {
     use super::test_support::{CALIBRE_SCHEMA, empty_library};
     use super::*;
+
+    #[test]
+    fn file_paths_follow_calibres_names() -> Result<(), LibraryError> {
+        let library = empty_library();
+        library.conn.execute_batch(
+            "INSERT INTO books(id, title, path) VALUES (1, 'Dune', 'Frank Herbert/Dune (1)');
+             INSERT INTO data(book, format, uncompressed_size, name)
+                 VALUES (1, 'EPUB', 10, 'Dune - Frank Herbert');",
+        )?;
+        let book = library.book(BookId::new(1))?;
+
+        assert_eq!(
+            library.file_path(&book, "epub"),
+            Some(
+                library
+                    .root()
+                    .join("Frank Herbert/Dune (1)")
+                    .join("Dune - Frank Herbert.epub")
+            )
+        );
+        assert_eq!(library.file_path(&book, "PDF"), None);
+        Ok(())
+    }
 
     #[test]
     fn missing_database_is_not_a_library() {

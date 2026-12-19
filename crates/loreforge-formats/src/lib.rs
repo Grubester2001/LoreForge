@@ -30,6 +30,8 @@ mod metadata;
 pub mod mobi;
 pub mod opf;
 pub mod pdf;
+#[cfg(feature = "render")]
+pub mod render;
 mod replace;
 pub mod thumbnail;
 pub mod tree;

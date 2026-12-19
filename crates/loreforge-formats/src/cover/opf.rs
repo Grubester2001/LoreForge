@@ -149,6 +149,24 @@ impl<'doc> Lenient<'doc> {
         children_of_named(self.root, "spine", "itemref")
     }
 
+    /// The links (percent-decoded) of the spine's items in reading order, skipping references to
+    /// items that are missing or have no link; the last manifest item with an id wins.
+    #[cfg(feature = "render")]
+    pub(crate) fn spine_links(&self) -> Vec<&str> {
+        self.spine()
+            .into_iter()
+            .filter_map(|reference| reference.attribute("idref"))
+            .filter_map(|idref| {
+                self.items
+                    .iter()
+                    .rev()
+                    .find(|item| item.element.attribute("id") == Some(idref))
+            })
+            .map(|item| item.href.as_ref())
+            .filter(|href| !href.is_empty())
+            .collect()
+    }
+
     /// The link of the first spine item (Calibre's `OPF.first_spine_item`), if its manifest
     /// item has one.
     pub(crate) fn first_spine_item(&self) -> Option<&str> {

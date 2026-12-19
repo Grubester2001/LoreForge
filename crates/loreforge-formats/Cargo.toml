@@ -33,8 +33,9 @@ ab_glyph = { version = "0.2.33", default-features = false, features = ["std"] }
 aes = "0.9.4"
 # The scene interface and the pure-Rust CPU rasterizer that paints rendered pages.
 anyrender = { version = "0.16", optional = true }
-anyrender_vello_cpu = { version = "0.20", default-features = false, optional = true }
-# A pure-Rust HTML and CSS engine (Stylo styles, Taffy layout, Parley text), for title pages.
+anyrender_vello_cpu = { version = "0.20", default-features = false, features = ["multithreading"], optional = true }
+# A pure-Rust HTML and CSS engine (Stylo styles, Taffy layout, Parley text), for title pages
+# and the reader.
 # Its betas change their interfaces, so the version is pinned.
 blitz-dom = { version = "=0.3.0-beta.8", default-features = false, features = ["floats", "svg", "system-fonts", "woff"], optional = true }
 blitz-html = { version = "=0.3.0-beta.8", default-features = false, optional = true }

@@ -12,6 +12,15 @@ use crate::library::LoadedLibrary;
 /// Widest the cover is drawn, in points.
 const COVER_WIDTH: f32 = 160.0;
 
+/// What the reader asked for with the panel's buttons.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Request {
+    /// Open the metadata editor.
+    Edit,
+    /// Open the book in the reader.
+    Read,
+}
+
 /// Draw `book`'s details into `ui`.
 ///
 /// # Arguments
@@ -25,15 +34,29 @@ const COVER_WIDTH: f32 = 160.0;
 ///
 /// # Returns
 ///
-/// Whether "Edit metadata" was clicked.
+/// What a button asked for, if one was clicked. "Read" is offered only for books with an EPUB.
 pub fn show(
     ui: &mut Ui,
     loaded: &LoadedLibrary,
     book: &Book,
     covers: &mut CoverCache,
     time_zone: &TimeZone,
-) -> bool {
-    let edit = ui.button("Edit metadata").clicked();
+) -> Option<Request> {
+    let request = ui
+        .horizontal(|ui| {
+            let readable = book
+                .files
+                .iter()
+                .any(|file| file.format.eq_ignore_ascii_case("epub"));
+            let read = ui
+                .add_enabled(readable, egui::Button::new("Read"))
+                .clicked();
+            let edit = ui.button("Edit metadata").clicked();
+            // `then_some` turns a bool into an Option: Some(value) if true, None if false.
+            read.then_some(Request::Read)
+                .or(edit.then_some(Request::Edit))
+        })
+        .inner;
     ui.separator();
     ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
         if let Some(Cover::Ready(texture)) =
@@ -64,7 +87,7 @@ pub fn show(
             ui.add(egui::Label::new(display::comments_text(comments)).wrap());
         }
     });
-    edit
+    request
 }
 
 /// The fields shown, each with its name; empty values are skipped when drawn.
@@ -120,7 +143,7 @@ fn rows(book: &Book, time_zone: &TimeZone) -> [(&'static str, String); 10] {
 #[cfg(test)]
 mod tests {
     use egui_kittest::Harness;
-    use egui_kittest::kittest::Queryable;
+    use egui_kittest::kittest::{NodeT, Queryable};
     use loreforge_core::library::ids::SeriesId;
     use loreforge_core::library::model::SeriesEntry;
 
@@ -142,14 +165,16 @@ mod tests {
              (loaded, covers, edit, _): &mut (
                 LoadedLibrary,
                 CoverCache,
-                bool,
+                Option<Request>,
                 tempfile::TempDir,
             )| {
                 covers.begin_frame(ui.ctx());
                 let book = loaded.books[0].clone();
-                *edit |= show(ui, loaded, &book, covers, &TimeZone::UTC);
+                if let Some(request) = show(ui, loaded, &book, covers, &TimeZone::UTC) {
+                    *edit = Some(request);
+                }
             },
-            (loaded, CoverCache::default(), false, folder),
+            (loaded, CoverCache::default(), None, folder),
         );
         harness.run();
 
@@ -160,6 +185,10 @@ mod tests {
         harness.get_by_label("Spice & sand.");
         harness.get_by_label("Edit metadata").click();
         harness.run();
-        assert!(harness.state().2);
+        assert_eq!(harness.state().2, Some(Request::Edit));
+        assert!(
+            harness.get_by_label("Read").accesskit_node().is_disabled(),
+            "a book without an EPUB cannot be read"
+        );
     }
 }

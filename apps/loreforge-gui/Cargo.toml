@@ -41,3 +41,5 @@ egui_kittest = "0.38"
 # The tests build a Calibre library on disk from the core crate's schema fixture.
 rusqlite = { version = "0.44", features = ["bundled"] }
 tempfile = "3"
+# The reader's tests write small EPUBs; stored entries need no compression feature.
+zip = { version = "9", default-features = false }

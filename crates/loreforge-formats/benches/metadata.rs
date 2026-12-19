@@ -560,10 +560,17 @@ fn text_benchmarks(criterion: &mut Criterion) {
     });
 }
 
-/// Write an EPUB at `path` with no cover image, whose first page is a title page with a
-/// stylesheet and a 600 by 800 picture.
+/// The body of a title page with a 600 by 800 picture, drawn as a cover.
 #[cfg(feature = "render")]
-fn build_title_page_epub(path: &Path) {
+const TITLE_PAGE: &str = r#"<h1>Dune</h1><p class="author">Frank Herbert</p><img src="../images/sand.jpg" alt=""/><p>A stunning blend of adventure and mysticism, environmentalism and politics.</p>"#;
+
+/// Write an EPUB at `path` with no cover image and one page, with a stylesheet, whose `<body>`
+/// holds `body`.
+#[cfg(feature = "render")]
+fn build_page_epub(path: &Path, body: &str) {
+    let page = format!(
+        r#"<?xml version="1.0" encoding="utf-8"?><html xmlns="http://www.w3.org/1999/xhtml"><head><title>Dune</title><link rel="stylesheet" type="text/css" href="../styles/book.css"/></head><body>{body}</body></html>"#
+    );
     let entries: [(&str, Vec<u8>); 5] = [
         (
             "META-INF/container.xml",
@@ -575,7 +582,7 @@ fn build_title_page_epub(path: &Path) {
         ),
         (
             "OEBPS/text/title.xhtml",
-            br#"<?xml version="1.0" encoding="utf-8"?><html xmlns="http://www.w3.org/1999/xhtml"><head><title>Dune</title><link rel="stylesheet" type="text/css" href="../styles/book.css"/></head><body><h1>Dune</h1><p class="author">Frank Herbert</p><img src="../images/sand.jpg" alt=""/><p>A stunning blend of adventure and mysticism, environmentalism and politics.</p></body></html>"#.to_vec(),
+            page.into_bytes(),
         ),
         (
             "OEBPS/styles/book.css",
@@ -612,7 +619,7 @@ fn cover_benchmarks(criterion: &mut Criterion) {
     #[cfg(feature = "render")]
     {
         let book = folder.path().join("title_page.epub");
-        build_title_page_epub(&book);
+        build_page_epub(&book, TITLE_PAGE);
         criterion.bench_function("epub_draw_title_page", |bench| {
             bench.iter(|| epub::read_cover(black_box(&book)));
         });
@@ -666,6 +673,50 @@ fn import_benchmarks(criterion: &mut Criterion) {
     });
 }
 
+/// Laying out, resizing and drawing a long chapter, as the reader does.
+#[cfg(feature = "render")]
+fn reader_benchmarks(criterion: &mut Criterion) {
+    use loreforge_formats::render::Window;
+
+    let paragraph = "<p>The spice must flow, and the sand remembers every footstep that crosses \
+        it. Paul watched the dunes shift under the twin moons and counted the hours to dawn.</p>";
+    let chapter = format!("<h1>Chapter One</h1>{}", paragraph.repeat(300));
+    let folder = tempfile::tempdir().expect("temp dir");
+    let path = folder.path().join("chapter.epub");
+    build_page_epub(&path, &chapter);
+    let mut book = epub::Book::open(&path).expect("open the book");
+    let window = Window {
+        width: 1000,
+        height: 1400,
+        scale: 1.5,
+    };
+    criterion.bench_function("epub_lay_out_chapter", |bench| {
+        bench.iter(|| book.lay_out(0, black_box(window)).expect("lay out"));
+    });
+    let mut page = book.lay_out(0, window).expect("lay out");
+    let narrower = Window {
+        width: 800,
+        ..window
+    };
+    let mut narrow = false;
+    criterion.bench_function("epub_resize_chapter", |bench| {
+        bench.iter(|| {
+            narrow = !narrow;
+            page.resize(if narrow { narrower } else { window });
+            page.content_height()
+        });
+    });
+    page.resize(window);
+    let middle = page.content_height() / 2;
+    criterion.bench_function("epub_draw_chapter_view", |bench| {
+        bench.iter(|| page.draw(black_box(middle)));
+    });
+}
+
+/// Without the layout engine there is nothing to measure.
+#[cfg(not(feature = "render"))]
+fn reader_benchmarks(_criterion: &mut Criterion) {}
+
 criterion_group!(
     benches,
     opf_benchmarks,
@@ -676,6 +727,7 @@ criterion_group!(
     docx_benchmarks,
     text_benchmarks,
     cover_benchmarks,
+    reader_benchmarks,
     import_benchmarks
 );
 criterion_main!(benches);

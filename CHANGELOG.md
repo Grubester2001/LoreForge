@@ -134,6 +134,20 @@ All notable changes to LoreForge are recorded here. The format follows
   styled title page takes about 26 ms. The `render` feature of `loreforge-formats`, on by
   default, includes the engine (about 18 MB of the release binary); without it such books have
   no cover, as before.
+- E-book reader (Phase 4 has started): "Read" in the book details panel, or `V` as in Calibre,
+  opens the selected book's EPUB in a window of its own. Each chapter is laid out to fit the
+  window by the same HTML and CSS engine that draws title pages, and scrolled through: scroll
+  wheel, Page Down or Space and Page Up (turning to the next or previous chapter at either end),
+  the arrow keys, Home and End, and Previous and Next chapter (or Left and Right). Text can be
+  made larger or smaller. A worker thread lays out and draws the pages, so the window stays
+  responsive; it shows the last picture shifted to where the reader has scrolled until the next
+  one arrives. Books whose pages are protected by DRM say so instead of opening.
+  In `loreforge-formats`, `render::LaidOutPage` lays out any book page in a window and draws any
+  part of it, follows links to `#fragment`s, and relays out when the window changes, and
+  `epub::Book` opens an EPUB's reading order and lays out its pages. `CalibreLibrary::file_path`
+  gives the path of a book's file in a format. Laying out a 300-paragraph chapter takes about
+  6.5 ms, relaying it out for a new window size 0.6 ms, and drawing a 1000 by 1400 view of it
+  about 67 ms.
 - `CalibreLibrary::edit_book` saves a `BookEdit` of any of a book's standard fields in one
   transaction, renaming its folder and rewriting its backup once.
 - `loreforge_core::library::listing::Listing`: the sorted, filtered book list behind the table,
@@ -340,6 +354,8 @@ All notable changes to LoreForge are recorded here. The format follows
 
 ### Changed
 
+- Rendered pages are rasterized on several threads (Vello's `multithreading` feature): a page of
+  text draws about a third faster, and a title-page cover takes about 23 ms instead of 26 ms.
 - Covers are saved as JPEG with the `jpeg-encoder` crate, which uses vector instructions where
   the processor has them: drawing a generated cover is about 40% faster and a PDF cover about
   15% faster.

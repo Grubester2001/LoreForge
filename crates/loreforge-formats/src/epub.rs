@@ -20,7 +20,12 @@ use crate::{BookMetadata, FormatError};
 /// Where every EPUB names its package document.
 const CONTAINER: &str = "META-INF/container.xml";
 
+#[cfg(feature = "render")]
+mod book;
 mod cover;
+
+#[cfg(feature = "render")]
+pub use book::Book;
 
 /// Read the metadata of the EPUB at `path`, reading dates in the system time zone.
 ///

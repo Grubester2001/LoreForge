@@ -11,11 +11,12 @@ use loreforge_core::library::ids::BookId;
 use crate::add_books::{AddedBooks, add_books};
 use crate::book_list::{BookList, View};
 use crate::covers::CoverCache;
-use crate::details;
+use crate::details::{self, Request};
 use crate::edit_dialog::{Decision, EditDialog};
 use crate::jobs::Jobs;
 use crate::library::{LibraryState, describe};
 use crate::preferences::Preferences;
+use crate::reader::Reader;
 use crate::shortcuts::{self, Action};
 use crate::tag_browser::TagBrowser;
 use crate::theme::Theme;
@@ -41,6 +42,8 @@ pub struct LoreForgeApp {
     covers: CoverCache,
     /// The metadata editor, while it is open.
     edit_dialog: Option<EditDialog>,
+    /// The book reader's window, while it is open.
+    reader: Option<Reader>,
     /// Background jobs, and the panel listing them.
     jobs: Jobs<JobOutput>,
     /// Where preferences are kept, if anywhere (tests keep none).
@@ -187,21 +190,26 @@ impl LoreForgeApp {
                 });
             if let Some((position, book)) = self.book_list.selected_book(&loaded.books) {
                 let time_zone = self.book_list.time_zone();
-                let edit = Panel::right("book_details")
+                let request = Panel::right("book_details")
                     .resizable(true)
                     .default_size(260.0)
                     .show(ui, |ui| {
                         details::show(ui, loaded, book, &mut self.covers, time_zone)
                     })
                     .inner;
-                if edit {
-                    self.edit_dialog = Some(EditDialog::new(book, position, time_zone));
+                match request {
+                    Some(Request::Edit) => {
+                        self.edit_dialog = Some(EditDialog::new(book, position, time_zone));
+                    }
+                    Some(Request::Read) => self.read_selected(&ctx),
+                    None => {}
                 }
             }
         }
         CentralPanel::default().show(ui, |ui| self.library_view(ui));
         self.edit_dialog_frame(&ctx);
         self.jobs.show_panel(&ctx);
+        self.reader_frame(&ctx);
         // The zoom is saved too when the window is about to close.
         let closing = ctx.input(|input| input.viewport().close_requested());
         self.save_preferences_if_changed(&ctx, closing);
@@ -217,6 +225,7 @@ impl LoreForgeApp {
                 }
             }
             Action::EditMetadata => self.edit_selected(),
+            Action::ReadBook => self.read_selected(ctx),
             Action::FocusSearch => self.book_list.focus_search(),
             Action::ToggleView => self.book_list.set_view(match self.book_list.view() {
                 View::Table => View::Grid,
@@ -235,6 +244,33 @@ impl LoreForgeApp {
         };
         if let Some((position, book)) = self.book_list.selected_book(&loaded.books) {
             self.edit_dialog = Some(EditDialog::new(book, position, self.book_list.time_zone()));
+        }
+    }
+
+    /// Open the selected book's EPUB in the reader, replacing any book already open there.
+    fn read_selected(&mut self, ctx: &egui::Context) {
+        let LibraryState::Open(loaded) = &self.library else {
+            return;
+        };
+        let Some((_, book)) = self.book_list.selected_book(&loaded.books) else {
+            return;
+        };
+        let Some(path) = loaded.library.file_path(book, "epub") else {
+            return;
+        };
+        match Reader::open(path, &book.title, ctx) {
+            Ok(reader) => self.reader = Some(reader),
+            Err(error) => tracing::error!(%error, "could not start the reader"),
+        }
+    }
+
+    /// Show the reader's window, if a book is open in it, dropping it once it is closed.
+    fn reader_frame(&mut self, ctx: &egui::Context) {
+        if let Some(reader) = &mut self.reader {
+            reader.show(ctx);
+            if !reader.is_open() {
+                self.reader = None;
+            }
         }
     }
 
@@ -684,6 +720,57 @@ mod tests {
         harness.key_press(egui::Key::E);
         harness.run();
         assert!(harness.state().edit_dialog.is_some(), "E opens the editor");
+    }
+
+    #[test]
+    fn v_opens_the_selected_books_epub_in_the_reader() {
+        let folder = crate::library::tests::library_with(&["Dune"]);
+        // Give the book an EPUB beside its text file, as Calibre would store one.
+        let database = rusqlite::Connection::open(folder.path().join("metadata.db"))
+            .expect("open the database");
+        let (path, name): (String, String) = database
+            .query_row(
+                "SELECT books.path, data.name FROM books JOIN data ON data.book = books.id",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .expect("the book and its file");
+        database
+            .execute(
+                "INSERT INTO data (book, format, uncompressed_size, name) \
+                 VALUES (1, 'EPUB', 1, ?1)",
+                [&name],
+            )
+            .expect("add the EPUB format");
+        drop(database);
+        let epub = folder.path().join(path).join(format!("{name}.epub"));
+        crate::reader::tests::write_epub(&epub, &[crate::reader::tests::SHORT]);
+        let mut harness = harness();
+        open_and_wait(&mut harness, folder.path());
+        harness.key_press(egui::Key::ArrowDown);
+        harness.run();
+
+        harness.key_press(egui::Key::V);
+        harness.step();
+        assert!(harness.state().reader.is_some(), "V opens the reader");
+        // The toolbar gains the chapter count once the book is open, moving its buttons, so
+        // wait for it before clicking one.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while harness.query_by_label("Chapter 1 of 1").is_none() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the book never opened"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            harness.step();
+        }
+
+        harness.get_by_label("Close").click();
+        harness.step();
+        assert!(
+            harness.state().reader.is_none(),
+            "closing the reader drops it"
+        );
     }
 
     #[test]

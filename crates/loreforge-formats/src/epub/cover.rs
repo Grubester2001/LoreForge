@@ -22,7 +22,7 @@ use crate::tree::{Element, parse_root};
 /// Where an EPUB lists its encrypted entries.
 const ENCRYPTION: &str = "META-INF/encryption.xml";
 /// Font obfuscation algorithms, which do not hide an entry from readers.
-const OBFUSCATION_ALGORITHMS: [&str; 2] = [
+pub(super) const OBFUSCATION_ALGORITHMS: [&str; 2] = [
     "http://ns.adobe.com/pdf/enc#RC",
     "http://www.idpf.org/2008/embedding",
 ];
@@ -126,7 +126,7 @@ fn first_page_drawn<R: Read + Seek>(
 
 /// The entries `META-INF/encryption.xml` lists, with their algorithms, in order; none if the
 /// file is missing or malformed, as Calibre treats it.
-fn encryption_entries<R: Read + Seek>(
+pub(super) fn encryption_entries<R: Read + Seek>(
     archive: &mut ZipArchive<R>,
 ) -> Result<Vec<(String, String)>, FormatError> {
     let Some(bytes) = entry_bytes(archive, ENCRYPTION)? else {

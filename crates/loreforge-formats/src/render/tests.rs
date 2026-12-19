@@ -1,0 +1,263 @@
+//! Unit tests for laying out and drawing pages.
+
+use image::{Rgb, RgbImage};
+
+use super::*;
+
+/// A small window at the scale of a desktop browser.
+const WINDOW: Window = Window {
+    width: 400,
+    height: 300,
+    scale: 1.0,
+};
+const WHITE: [u8; 3] = [255, 255, 255];
+const RED: [u8; 3] = [255, 0, 0];
+const BLUE: [u8; 3] = [0, 0, 255];
+
+/// The page `markup` named `name` laid out in `window`, with `entries` as the rest of the book,
+/// and the entries it asked for.
+fn lay_out(
+    markup: &str,
+    name: &str,
+    window: Window,
+    entries: &[(&str, Vec<u8>)],
+) -> (LaidOutPage, Vec<String>) {
+    let mut asked = Vec::new();
+    let page = LaidOutPage::new(markup.as_bytes(), name, window, |entry| {
+        asked.push(entry.to_owned());
+        Ok(entries
+            .iter()
+            .find(|(name, _)| *name == entry)
+            .map(|(_, data)| data.clone()))
+    })
+    .expect("the page lays out");
+    (page, asked)
+}
+
+/// Whether `colour` is close to `expected` (edges are smoothed).
+fn near(colour: Rgb<u8>, expected: [u8; 3]) -> bool {
+    colour
+        .0
+        .iter()
+        .zip(expected)
+        .all(|(channel, expected)| channel.abs_diff(expected) <= 8)
+}
+
+/// A `width` by `height` PNG of one `colour`.
+fn png(width: u32, height: u32, colour: [u8; 3]) -> Vec<u8> {
+    let mut png = Vec::new();
+    RgbImage::from_pixel(width, height, Rgb(colour))
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .expect("PNG");
+    png
+}
+
+/// A page of `blocks` stacked from the top with no margins: each a height and a colour.
+fn blocks(blocks: &[(u32, &str)]) -> String {
+    let mut page = String::from(r#"<html><body style="margin: 0">"#);
+    for (height, colour) in blocks {
+        let _ = write!(
+            page,
+            r#"<div style="height: {height}px; background: {colour}"></div>"#
+        );
+    }
+    page.push_str("</body></html>");
+    page
+}
+
+#[test]
+fn stylesheets_and_images_come_from_the_book() {
+    let page = r#"<?xml version="1.0" encoding="utf-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml"><head>
+<link rel="stylesheet" type="text/css" href="../styles/my%20style.css"/></head>
+<body><div class="block"/><img src="../images/dot.png" width="100" height="100"/></body></html>"#;
+    let style = b"body { background: #204060; margin: 0 }
+        .block { width: 200px; height: 100px; background: #ff0000 }"
+        .to_vec();
+    let (mut laid_out, asked) = lay_out(
+        page,
+        "OEBPS/text/title.xhtml",
+        WINDOW,
+        &[
+            ("OEBPS/styles/my style.css", style),
+            ("OEBPS/images/dot.png", png(4, 4, [0, 200, 0])),
+        ],
+    );
+    assert_eq!(
+        asked,
+        ["OEBPS/styles/my style.css", "OEBPS/images/dot.png"],
+        "relative links resolve against the page's folder"
+    );
+    let picture = laid_out.draw(0);
+    // The block covers 200 by 100, the image (below the block, which `<div/>` in XHTML closes)
+    // 100 by 100, and the body's colour the rest.
+    assert!(near(*picture.get_pixel(10, 10), RED));
+    assert!(near(*picture.get_pixel(190, 90), RED));
+    assert!(near(*picture.get_pixel(50, 150), [0, 200, 0]));
+    assert!(near(*picture.get_pixel(300, 250), [0x20, 0x40, 0x60]));
+}
+
+#[test]
+fn missing_resources_and_links_outside_the_book_are_skipped() {
+    let page = r#"<html><head><link rel="stylesheet" href="gone.css"/>
+<link rel="stylesheet" href="https://example.invalid/remote.css"/></head>
+<body style="background: #00ff00"></body></html>"#;
+    let (mut laid_out, asked) = lay_out(page, "page.html", WINDOW, &[]);
+    assert_eq!(asked, ["gone.css"]);
+    assert!(near(*laid_out.draw(0).get_pixel(200, 150), [0, 255, 0]));
+}
+
+#[test]
+fn only_xhtml_names_are_read_as_xml() {
+    // HTML parsing leaves `<div/>` open, so the second block sits inside the first; XML closes
+    // it, so the second sits below.
+    let page = r#"<html xmlns="http://www.w3.org/1999/xhtml"><body style="margin: 0">
+<div style="height: 100px"/><div style="height: 100px; background: #0000ff"></div></body></html>"#;
+    let (mut xml, _) = lay_out(page, "title.XHTML", WINDOW, &[]);
+    let xml = xml.draw(0);
+    assert!(near(*xml.get_pixel(10, 150), BLUE));
+    assert!(near(*xml.get_pixel(10, 50), WHITE));
+    let (mut html, _) = lay_out(page, "title.html", WINDOW, &[]);
+    assert!(near(*html.draw(0).get_pixel(10, 50), BLUE));
+}
+
+#[test]
+fn images_are_shown_centred_on_dark_and_shrunk_to_fit() {
+    let dark = [14, 14, 14];
+    let small = vec![("OEBPS/my cover.png", png(100, 100, RED))];
+    let (mut laid_out, asked) = lay_out("", "OEBPS/my cover.png", WINDOW, &small);
+    assert_eq!(asked, ["OEBPS/my cover.png"]);
+    let picture = laid_out.draw(0);
+    assert!(near(*picture.get_pixel(200, 150), RED));
+    assert!(near(*picture.get_pixel(10, 10), dark));
+    // Twice the window's width: shrunk to the width, centred top to bottom.
+    let wide = vec![("wide.png", png(800, 200, RED))];
+    let (mut laid_out, _) = lay_out("", "wide.png", WINDOW, &wide);
+    let picture = laid_out.draw(0);
+    assert!(near(*picture.get_pixel(5, 150), RED));
+    assert!(near(*picture.get_pixel(395, 150), RED));
+    assert!(near(*picture.get_pixel(200, 20), dark));
+}
+
+#[test]
+fn svg_files_are_shown_at_their_size_in_the_corner() {
+    let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="300" height="200"><rect width="300" height="200" fill="#00aa00"/></svg>"##;
+    let (mut laid_out, asked) = lay_out(
+        "",
+        "OEBPS/my c.svg",
+        WINDOW,
+        &[("OEBPS/my c.svg", svg.to_vec())],
+    );
+    assert_eq!(asked, ["OEBPS/my c.svg"]);
+    let picture = laid_out.draw(0);
+    assert!(near(*picture.get_pixel(5, 5), [0, 170, 0]));
+    assert!(near(*picture.get_pixel(290, 190), [0, 170, 0]));
+    assert!(near(*picture.get_pixel(320, 250), WHITE));
+}
+
+#[test]
+fn text_files_are_shown_as_text_not_markup() {
+    let page = text_view("a <b>bold</b> & more");
+    assert!(page.contains("a &lt;b&gt;bold&lt;/b&gt; &amp; more</pre>"));
+    let (mut laid_out, _) = lay_out(
+        "<style>body { background: red }</style>",
+        "notes.txt",
+        WINDOW,
+        &[],
+    );
+    assert!(near(*laid_out.draw(0).get_pixel(200, 150), WHITE));
+}
+
+#[test]
+fn a_tall_page_scrolls_and_reports_its_height() {
+    let page = blocks(&[(250, "#ff0000"), (500, "#0000ff"), (250, "#ff0000")]);
+    let (mut laid_out, _) = lay_out(&page, "p.html", WINDOW, &[]);
+    assert_eq!(laid_out.content_height(), 1000);
+    assert!(near(*laid_out.draw(0).get_pixel(10, 100), RED));
+    let scrolled = laid_out.draw(400);
+    assert!(near(*scrolled.get_pixel(10, 0), BLUE));
+    assert!(near(*scrolled.get_pixel(10, 299), BLUE));
+    let bottom = laid_out.draw(700);
+    assert!(near(*bottom.get_pixel(10, 20), BLUE));
+    assert!(near(*bottom.get_pixel(10, 100), RED));
+}
+
+#[test]
+fn a_short_page_is_as_tall_as_the_window() {
+    let (laid_out, _) = lay_out(&blocks(&[(50, "#ff0000")]), "p.html", WINDOW, &[]);
+    assert_eq!(laid_out.content_height(), WINDOW.height);
+}
+
+#[test]
+fn resizing_lays_the_page_out_again() {
+    // A block half the window wide, in CSS pixels; text-free so fonts do not matter.
+    let page = r#"<body style="margin: 0"><div style="width: 50%; height: 100px; background: #f00"></div></body>"#;
+    let (mut laid_out, _) = lay_out(page, "p.html", WINDOW, &[]);
+    assert!(near(*laid_out.draw(0).get_pixel(250, 50), WHITE));
+    let wider = Window {
+        width: 600,
+        height: 200,
+        scale: 1.0,
+    };
+    laid_out.resize(wider);
+    assert_eq!(laid_out.window(), wider);
+    let picture = laid_out.draw(0);
+    assert_eq!(picture.dimensions(), (600, 200));
+    assert!(near(*picture.get_pixel(250, 50), RED));
+    assert!(near(*picture.get_pixel(310, 50), WHITE));
+}
+
+#[test]
+fn a_larger_scale_draws_everything_bigger() {
+    let page = r#"<body style="margin: 0"><div style="width: 100px; height: 100px; background: #f00"></div></body>"#;
+    let zoomed = Window {
+        scale: 2.0,
+        ..WINDOW
+    };
+    let (mut laid_out, _) = lay_out(page, "p.html", zoomed, &[]);
+    let picture = laid_out.draw(0);
+    assert!(near(*picture.get_pixel(190, 190), RED));
+    assert!(near(*picture.get_pixel(210, 100), WHITE));
+}
+
+#[test]
+fn fragments_are_found_at_their_offset() {
+    let page = r#"<body style="margin: 0"><div style="height: 700px"></div>
+<h2 id="part-two" style="margin: 0; height: 50px">Two</h2><a name="before-three"></a>
+<div style="height: 60px"></div><p style="margin: 0">Words <a id="inside"></a>here</p></body>"#;
+    let (mut laid_out, _) = lay_out(page, "p.html", WINDOW, &[]);
+    assert_eq!(laid_out.fragment_offset("part-two"), Some(700));
+    // The offset does not depend on where the page is scrolled to.
+    let _ = laid_out.draw(500);
+    assert_eq!(laid_out.fragment_offset("part-two"), Some(700));
+    // Empty anchors: where the next box starts, or where their parent starts.
+    assert_eq!(laid_out.fragment_offset("before-three"), Some(750));
+    assert_eq!(laid_out.fragment_offset("inside"), Some(810));
+    assert_eq!(laid_out.fragment_offset("missing"), None);
+}
+
+#[test]
+fn pages_are_read_by_their_extension() {
+    assert_eq!(PageKind::of("a/b.XHTML"), PageKind::Xhtml);
+    assert_eq!(PageKind::of("b.xml"), PageKind::Xhtml);
+    assert_eq!(PageKind::of("b.htm"), PageKind::Html);
+    assert_eq!(PageKind::of("no_extension"), PageKind::Html);
+    assert_eq!(PageKind::of("c.Svg"), PageKind::Svg);
+    assert_eq!(PageKind::of("c.jpeg"), PageKind::Image);
+    assert_eq!(PageKind::of("c.txt"), PageKind::Text);
+}
+
+#[test]
+fn file_names_are_escaped_as_urls() {
+    assert_eq!(url_escape("my cover#1?.png"), "my%20cover%231%3F.png");
+    assert_eq!(url_escape("caf\u{e9}~-_.png"), "caf%C3%A9~-_.png");
+}
+
+#[test]
+fn premultiplied_pixels_are_laid_on_white() {
+    let pixels = [0, 0, 0, 0, 128, 0, 0, 128, 10, 20, 30, 255];
+    let picture = on_white(3, 1, &pixels);
+    assert_eq!(picture.get_pixel(0, 0).0, [255, 255, 255]);
+    assert_eq!(picture.get_pixel(1, 0).0, [255, 127, 127]);
+    assert_eq!(picture.get_pixel(2, 0).0, [10, 20, 30]);
+}

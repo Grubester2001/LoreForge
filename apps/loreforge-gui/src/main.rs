@@ -18,6 +18,7 @@ mod edit_dialog;
 mod jobs;
 mod library;
 mod preferences;
+mod reader;
 mod shortcuts;
 mod tag_browser;
 mod theme;
