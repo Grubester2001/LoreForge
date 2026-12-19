@@ -4,8 +4,15 @@ use std::path::PathBuf;
 
 use eframe::egui::{self, CentralPanel, MenuBar, Panel, Ui};
 
+use loreforge_core::library::calibre::BookEdit;
+use loreforge_core::library::categories::categories;
+use loreforge_core::library::ids::BookId;
+
 use crate::book_list::BookList;
-use crate::library::LibraryState;
+use crate::covers::CoverCache;
+use crate::details;
+use crate::edit_dialog::{Decision, EditDialog};
+use crate::library::{LibraryState, describe};
 use crate::tag_browser::TagBrowser;
 use crate::theme::Theme;
 
@@ -26,6 +33,10 @@ pub struct LoreForgeApp {
     book_list: BookList,
     /// The open library's categories.
     tag_browser: TagBrowser,
+    /// The open library's cover thumbnails, for the grid and the details panel.
+    covers: CoverCache,
+    /// The metadata editor, while it is open.
+    edit_dialog: Option<EditDialog>,
 }
 
 impl LoreForgeApp {
@@ -60,7 +71,10 @@ impl LoreForgeApp {
         {
             self.book_list = BookList::new(&loaded.books);
             self.tag_browser = TagBrowser::new(&loaded.categories);
+            self.covers = CoverCache::default();
+            self.edit_dialog = None;
         }
+        self.covers.begin_frame(&ctx);
 
         Panel::top("menu_bar").show(ui, |ui| {
             MenuBar::new().ui(ui, |ui| {
@@ -90,8 +104,71 @@ impl LoreForgeApp {
                         self.book_list.set_search(search, &loaded.books);
                     }
                 });
+            if let Some((position, book)) = self.book_list.selected_book(&loaded.books) {
+                let time_zone = self.book_list.time_zone();
+                let edit = Panel::right("book_details")
+                    .resizable(true)
+                    .default_size(260.0)
+                    .show(ui, |ui| {
+                        details::show(ui, loaded, book, &mut self.covers, time_zone)
+                    })
+                    .inner;
+                if edit {
+                    self.edit_dialog = Some(EditDialog::new(book, position, time_zone));
+                }
+            }
         }
         CentralPanel::default().show(ui, |ui| self.library_view(ui));
+        self.edit_dialog_frame(&ctx);
+    }
+
+    /// Draw the metadata editor if it is open, and save or close it as decided.
+    fn edit_dialog_frame(&mut self, ctx: &egui::Context) {
+        let Some(dialog) = &mut self.edit_dialog else {
+            return;
+        };
+        match dialog.show(ctx, self.book_list.time_zone()) {
+            None => {}
+            Some(Decision::Cancel) => self.edit_dialog = None,
+            Some(Decision::Save(edit)) => {
+                let (book, position) = (dialog.book(), dialog.position());
+                match self.save_edit(book, position, &edit) {
+                    Ok(()) => self.edit_dialog = None,
+                    Err(message) => {
+                        if let Some(dialog) = &mut self.edit_dialog {
+                            dialog.set_error(message);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Save `edit` to the book at `position`, then show the book's new values everywhere.
+    ///
+    /// # Errors
+    ///
+    /// Returns why the library refused the change; nothing is changed then.
+    fn save_edit(&mut self, book: BookId, position: usize, edit: &BookEdit) -> Result<(), String> {
+        let LibraryState::Open(loaded) = &mut self.library else {
+            return Err("the library is no longer open".to_owned());
+        };
+        loaded
+            .library
+            .edit_book(book, edit)
+            .map_err(|error| describe(&error))?;
+        let fresh = loaded
+            .library
+            .book(book)
+            .map_err(|error| describe(&error))?;
+        if let Some(slot) = loaded.books.get_mut(position) {
+            *slot = fresh;
+        }
+        loaded.categories = categories(&loaded.books);
+        self.tag_browser.refresh(&loaded.categories);
+        self.book_list.refresh(&loaded.books);
+        tracing::info!(book = book.get(), "metadata saved");
+        Ok(())
     }
 
     /// Ask for a library folder with the system's folder picker, and open it.
@@ -123,7 +200,7 @@ impl LoreForgeApp {
             }
             LibraryState::Open(loaded) => {
                 ui.heading(library_name(loaded.library.root()));
-                if self.book_list.show(ui, loaded) {
+                if self.book_list.show(ui, loaded, &mut self.covers) {
                     // A search typed by hand replaces the tag browser's.
                     self.tag_browser.clear_active();
                 }
@@ -230,7 +307,9 @@ mod tests {
             && std::time::Instant::now() < deadline
         {
             std::thread::sleep(std::time::Duration::from_millis(10));
-            harness.run();
+            // One frame at a time: the spinner shown while loading keeps asking for frames, so
+            // `run`, which waits for the window to settle, could give up under load.
+            harness.step();
         }
         harness.run();
     }
@@ -273,6 +352,45 @@ mod tests {
             r#"authors:"=Test Author""#
         );
         assert_eq!(harness.state().book_list.shown(), 2);
+    }
+
+    #[test]
+    fn a_book_is_edited_from_its_details() {
+        let folder = crate::library::tests::library_with(&["Dune", "Emma"]);
+        let mut harness = harness();
+        open_and_wait(&mut harness, folder.path());
+
+        harness.get_by_label("Dune").click();
+        harness.run();
+        harness.get_by_label("Edit metadata").click();
+        harness.run();
+        let title = harness.get_by_role_and_label(egui::accesskit::Role::TextInput, "Title");
+        title.click();
+        harness.run();
+        harness
+            .get_by_role_and_label(egui::accesskit::Role::TextInput, "Title")
+            .type_text(" Messiah");
+        harness.run();
+        harness.get_by_label("Save").click();
+        harness.run();
+
+        assert!(harness.state().edit_dialog.is_none(), "the editor closes");
+        let LibraryState::Open(loaded) = &harness.state().library else {
+            panic!("the library is open");
+        };
+        let saved: Vec<String> = loaded
+            .library
+            .books()
+            .expect("read the library")
+            .into_iter()
+            .map(|book| book.title)
+            .collect();
+        assert!(saved.contains(&"Dune Messiah".to_owned()), "{saved:?}");
+        assert!(loaded.books.iter().any(|book| book.title == "Dune Messiah"));
+        harness
+            .get_all_by_label("Dune Messiah")
+            .next()
+            .expect("shown");
     }
 
     #[test]

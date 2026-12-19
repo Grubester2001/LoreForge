@@ -97,6 +97,16 @@ All notable changes to LoreForge are recorded here. The format follows
   click lists every book again. Open categories are drawn row by row, so a category of tens of
   thousands of authors scrolls smoothly. `loreforge_core::library::categories` counts them on
   every core (19 ms for 100,000 books, done while the library loads).
+- A book details panel on the right for the selected book: its cover, title, authors, series,
+  tags, rating, formats, publisher, dates, languages, identifiers and description (shown as
+  plain text), with an "Edit metadata" button.
+- A metadata editor for the selected book: title, authors (separated by `&`), tags, series and
+  number, publisher, languages, identifiers (`type:value`), publication date (`YYYY-MM-DD`),
+  rating and description. Only the fields changed are saved, together, and the list, tag
+  browser and details show the new values at once; a value that cannot be read (a series
+  number that is not a number, say) is explained and nothing is saved.
+- `CalibreLibrary::edit_book` saves a `BookEdit` of any of a book's standard fields in one
+  transaction, renaming its folder and rewriting its backup once.
 - `loreforge_core::library::listing::Listing`: the sorted, filtered book list behind the table,
   holding positions rather than books and sorting on every core. With 100,000 books a sort takes
   1.2 to 2.9 ms and a search 0.5 ms.

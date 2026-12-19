@@ -20,6 +20,7 @@ mod backup;
 mod bulk;
 mod cover;
 mod custom;
+mod edit;
 mod files;
 pub mod layout;
 mod opf;
@@ -48,6 +49,7 @@ pub use self::backup::{BackupSummary, OPF_FILE};
 pub use self::bulk::{BulkEdit, CaseChange, FieldChange, SeriesChange, SeriesNumbering};
 pub use self::cover::COVER_FILE;
 pub use self::custom::{CustomColumn, CustomDatatype};
+pub use self::edit::BookEdit;
 use self::files::{LibraryFiles, OsFiles};
 pub use self::search_replace::{
     SearchField, SearchReplace, SearchReplaceBuilder, SearchReplaceError, WriteMode,

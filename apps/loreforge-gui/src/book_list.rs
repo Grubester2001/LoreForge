@@ -6,19 +6,15 @@ use eframe::egui::{
     self, Align, Color32, Label, Layout, RichText, Sense, Shape, Stroke, TextEdit, Ui, pos2, vec2,
 };
 use egui_extras::{Column as TableColumn, TableBuilder};
-use jiff::Timestamp;
 use jiff::tz::TimeZone;
-use loreforge_core::library::ids::BookId;
-use loreforge_core::library::listing::{Column, Direction, Listing, largest_file};
+use loreforge_core::library::listing::{Column, Direction, Listing};
 use loreforge_core::library::model::Book;
 use loreforge_core::library::search::{Query, SearchContext};
 
 use crate::cover_grid;
 use crate::covers::CoverCache;
+use crate::display;
 use crate::library::LoadedLibrary;
-
-/// Bytes in one of the megabytes the size column shows (Calibre's MB are mebibytes).
-const BYTES_PER_MEGABYTE: f64 = 1024.0 * 1024.0;
 
 /// How the books are shown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -41,13 +37,11 @@ pub struct BookList {
     /// Why the search text is not a valid search, if it is not.
     search_error: Option<String>,
     /// The book last clicked.
-    selected: Option<BookId>,
+    selected: Option<usize>,
     /// The zone dates are shown in.
     time_zone: TimeZone,
     /// Table or grid.
     view: View,
-    /// Cover thumbnails for the grid.
-    covers: CoverCache,
 }
 
 /// An empty list, for while no library is open. (`TimeZone` has no default of its own, so this
@@ -73,7 +67,6 @@ impl BookList {
             selected: None,
             time_zone: TimeZone::system(),
             view: View::default(),
-            covers: CoverCache::default(),
         }
     }
 
@@ -81,6 +74,32 @@ impl BookList {
     #[must_use]
     pub fn shown(&self) -> usize {
         self.listing.rows().len()
+    }
+
+    /// The selected book, if one is selected, with its position in `books`.
+    ///
+    /// # Arguments
+    ///
+    /// * `books` - The slice the list was made from.
+    #[must_use]
+    pub fn selected_book<'books>(&self, books: &'books [Book]) -> Option<(usize, &'books Book)> {
+        self.selected
+            .and_then(|position| books.get(position).map(|book| (position, book)))
+    }
+
+    /// The zone dates are shown in.
+    #[must_use]
+    pub const fn time_zone(&self) -> &TimeZone {
+        &self.time_zone
+    }
+
+    /// List the books again after some of them changed, keeping the search and the sort.
+    ///
+    /// # Arguments
+    ///
+    /// * `books` - The slice the list was made from, with the changes.
+    pub fn refresh(&mut self, books: &[Book]) {
+        self.apply_search(books);
     }
 
     /// The text in the search field.
@@ -106,22 +125,21 @@ impl BookList {
     ///
     /// * `ui` - The region to fill.
     /// * `loaded` - The library the list was made from.
+    /// * `covers` - The library's cover thumbnails, for the grid;
+    ///   [`CoverCache::begin_frame`] must have been called this frame.
     ///
     /// # Returns
     ///
     /// Whether the search was edited in the search field this frame.
-    pub fn show(&mut self, ui: &mut Ui, loaded: &LoadedLibrary) -> bool {
+    pub fn show(&mut self, ui: &mut Ui, loaded: &LoadedLibrary, covers: &mut CoverCache) -> bool {
         let books = &loaded.books;
         let edited = self.tool_bar(ui, books);
         ui.add_space(4.0);
         match self.view {
             View::Table => self.table(ui, books),
             View::Grid => {
-                self.covers.begin_frame(ui.ctx());
                 let rows = self.listing.rows();
-                if let Some(book) =
-                    cover_grid::show(ui, loaded, rows, &mut self.covers, self.selected)
-                {
+                if let Some(book) = cover_grid::show(ui, loaded, rows, covers, self.selected) {
                     self.selected = Some(book);
                 }
             }
@@ -241,19 +259,20 @@ impl BookList {
                 let rows = self.listing.rows();
                 // `rows` calls the closure only for the rows in view, with their indexes.
                 body.rows(row_height, rows.len(), |mut row| {
-                    let book = &books[rows[row.index()]];
-                    row.set_selected(self.selected == Some(book.id));
+                    let position = rows[row.index()];
+                    let book = &books[position];
+                    row.set_selected(self.selected == Some(position));
                     for column in Column::ALL {
                         row.col(|ui| {
                             ui.add(
-                                Label::new(cell_text(book, column, &self.time_zone))
+                                Label::new(display::cell_text(book, column, &self.time_zone))
                                     .selectable(false)
                                     .truncate(),
                             );
                         });
                     }
                     if row.response().clicked() {
-                        clicked_book = Some(book.id);
+                        clicked_book = Some(position);
                     }
                 });
             });
@@ -323,70 +342,12 @@ fn sort_arrow(ui: &mut Ui, direction: Direction) {
         .add(Shape::convex_polygon(points, color, Stroke::NONE));
 }
 
-/// What `book` shows in `column`.
-fn cell_text(book: &Book, column: Column, time_zone: &TimeZone) -> String {
-    match column {
-        Column::Title => book.title.clone(),
-        Column::Authors => book
-            .authors
-            .iter()
-            .map(|author| author.name.as_str())
-            .collect::<Vec<_>>()
-            .join(" & "),
-        Column::Added => date(book.added, time_zone, "%d %b %Y"),
-        Column::Size => megabytes(largest_file(book)),
-        Column::Rating => book
-            .rating
-            .map_or_else(String::new, |rating| stars(rating.half_stars())),
-        Column::Tags => book.tags.join(", "),
-        Column::Series => book.series.as_ref().map_or_else(String::new, |series| {
-            format!("{} [{}]", series.name, series_index(series.index))
-        }),
-        Column::Publisher => book.publisher.clone().unwrap_or_default(),
-        Column::Published => date(book.published, time_zone, "%b %Y"),
-    }
-}
-
-/// `moment` as a calendar date in `time_zone`, written with the strftime `pattern`; empty if
-/// there is none.
-fn date(moment: Option<Timestamp>, time_zone: &TimeZone, pattern: &str) -> String {
-    moment.map_or_else(String::new, |moment| {
-        time_zone.to_datetime(moment).strftime(pattern).to_string()
-    })
-}
-
-/// A size in bytes as megabytes with one decimal, as Calibre's size column shows it.
-fn megabytes(bytes: u64) -> String {
-    // `as f64` may round sizes beyond 2^53 bytes (8 PiB), far past any book.
-    #[allow(clippy::cast_precision_loss)]
-    let megabytes = bytes as f64 / BYTES_PER_MEGABYTE;
-    format!("{megabytes:.1}")
-}
-
-/// A rating in half stars as a number of stars: "4" or "4.5".
-fn stars(half_stars: u8) -> String {
-    let whole = half_stars / 2;
-    if half_stars.is_multiple_of(2) {
-        whole.to_string()
-    } else {
-        format!("{whole}.5")
-    }
-}
-
-/// A series position as Calibre writes it: whole numbers without a decimal point.
-fn series_index(index: f64) -> String {
-    if index.fract() == 0.0 {
-        format!("{index:.0}")
-    } else {
-        index.to_string()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use egui_kittest::Harness;
     use egui_kittest::kittest::Queryable;
-    use loreforge_core::library::model::Rating;
+
+    use loreforge_core::library::ids::BookId;
 
     use super::*;
     use crate::library::tests::loaded_with;
@@ -394,6 +355,7 @@ mod tests {
     /// A book list and the library it shows.
     struct Fixture {
         list: BookList,
+        covers: CoverCache,
         loaded: LoadedLibrary,
         /// Holds the library's files until the test ends.
         _folder: tempfile::TempDir,
@@ -409,12 +371,14 @@ mod tests {
     fn harness_of(folder: tempfile::TempDir, loaded: LoadedLibrary) -> Harness<'static, Fixture> {
         let fixture = Fixture {
             list: BookList::new(&loaded.books),
+            covers: CoverCache::default(),
             loaded,
             _folder: folder,
         };
         let mut harness = Harness::new_ui_state(
             |ui, fixture: &mut Fixture| {
-                fixture.list.show(ui, &fixture.loaded);
+                fixture.covers.begin_frame(ui.ctx());
+                fixture.list.show(ui, &fixture.loaded, &mut fixture.covers);
             },
             fixture,
         );
@@ -436,6 +400,13 @@ mod tests {
             })
             .collect();
         harness_of(folder, loaded)
+    }
+
+    /// The title of the selected book, if any.
+    fn selected_title(harness: &Harness<'_, Fixture>) -> Option<String> {
+        let Fixture { list, loaded, .. } = harness.state();
+        list.selected_book(&loaded.books)
+            .map(|(_, book)| book.title.clone())
     }
 
     /// Click into the search field and type `text`.
@@ -491,18 +462,10 @@ mod tests {
     #[test]
     fn clicking_a_row_selects_its_book() {
         let mut harness = harness(&["Dune", "Emma"]);
-        let emma = harness
-            .state()
-            .loaded
-            .books
-            .iter()
-            .find(|book| book.title == "Emma")
-            .map(|b| b.id);
-
         harness.get_by_label("Emma").click();
         harness.run();
 
-        assert_eq!(harness.state().list.selected, emma);
+        assert_eq!(selected_title(&harness).as_deref(), Some("Emma"));
     }
 
     #[test]
@@ -567,13 +530,7 @@ mod tests {
         harness.get_by_label("Emma").click();
         harness.run();
 
-        let emma = harness
-            .state()
-            .loaded
-            .books
-            .iter()
-            .find(|book| book.title == "Emma");
-        assert_eq!(harness.state().list.selected, emma.map(|book| book.id));
+        assert_eq!(selected_title(&harness).as_deref(), Some("Emma"));
         harness.get_by_label("Dune");
     }
 
@@ -625,12 +582,12 @@ mod tests {
 
         harness.get_by_label("Grid").click();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while !harness.state().list.covers.is_ready(book) && std::time::Instant::now() < deadline {
+        while !harness.state().covers.is_ready(book) && std::time::Instant::now() < deadline {
             std::thread::sleep(std::time::Duration::from_millis(5));
-            harness.run();
+            harness.step();
         }
 
-        assert!(harness.state().list.covers.is_ready(book));
+        assert!(harness.state().covers.is_ready(book));
     }
 
     #[test]
@@ -642,26 +599,5 @@ mod tests {
 
         harness.get_by_label("Book 0");
         assert!(harness.query_by_label("Book 50000").is_none());
-    }
-
-    #[test]
-    fn cells_read_like_calibre() {
-        let (_folder, mut loaded) = loaded_with(&["Dune"]);
-        let mut book = loaded.books.remove(0);
-        book.rating = Rating::from_half_stars(9);
-        book.tags = vec!["Fiction".to_owned(), "Classic".to_owned()];
-        let zone = TimeZone::UTC;
-
-        assert_eq!(cell_text(&book, Column::Authors, &zone), "Test Author");
-        assert_eq!(cell_text(&book, Column::Rating, &zone), "4.5");
-        assert_eq!(cell_text(&book, Column::Tags, &zone), "Fiction, Classic");
-        assert_eq!(megabytes(3 * 1024 * 1024 / 2), "1.5");
-        assert_eq!(stars(8), "4");
-        assert_eq!(series_index(2.0), "2");
-        assert_eq!(series_index(2.5), "2.5");
-        let moment: Timestamp = "2024-03-05T12:00:00Z".parse().expect("valid time");
-        assert_eq!(date(Some(moment), &zone, "%d %b %Y"), "05 Mar 2024");
-        assert_eq!(date(Some(moment), &zone, "%b %Y"), "Mar 2024");
-        assert_eq!(date(None, &zone, "%b %Y"), "");
     }
 }

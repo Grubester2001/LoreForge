@@ -44,6 +44,17 @@ impl TagBrowser {
         browser
     }
 
+    /// Show `categories` after the books changed, keeping which categories are open.
+    ///
+    /// # Arguments
+    ///
+    /// * `categories` - The library's new categories, one per category as before.
+    pub fn refresh(&mut self, categories: &[Category]) {
+        self.open.resize(categories.len(), false);
+        self.active = None;
+        self.layout(categories);
+    }
+
     /// Forget the entry searched for, after the search was changed elsewhere.
     pub fn clear_active(&mut self) {
         self.active = None;

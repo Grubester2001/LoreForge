@@ -254,11 +254,7 @@ impl CalibreLibrary {
         identifiers: &[(&str, &str)],
     ) -> Result<(), LibraryError> {
         self.change_book(book, Folders::Keep, |transaction| {
-            transaction.execute("DELETE FROM identifiers WHERE book = ?1", [book])?;
-            for (scheme, value) in identifiers {
-                write_identifier(transaction, book, scheme, value)?;
-            }
-            Ok(())
+            replace_identifiers(transaction, book, identifiers)
         })
     }
 
@@ -576,6 +572,18 @@ pub(super) fn write_languages<S: AsRef<str>>(
         }
     }
     replace_links(transaction, book, LANGUAGES, &canonical)
+}
+
+/// Replace all of `book`'s identifiers with `identifiers`, (type, value) pairs.
+pub(super) fn replace_identifiers<S: AsRef<str>, V: AsRef<str>>(
+    transaction: &Transaction<'_>,
+    book: BookId,
+    identifiers: &[(S, V)],
+) -> rusqlite::Result<()> {
+    transaction.execute("DELETE FROM identifiers WHERE book = ?1", [book])?;
+    identifiers.iter().try_for_each(|(scheme, value)| {
+        write_identifier(transaction, book, scheme.as_ref(), value.as_ref())
+    })
 }
 
 /// Add, replace or (given a blank value) remove one of `book`'s identifiers. The scheme is

@@ -143,7 +143,7 @@ fn load(root: &Path) -> Result<LoadedLibrary, LibraryError> {
 }
 
 /// `error` and each of its causes, joined with ": ".
-fn describe(error: &dyn std::error::Error) -> String {
+pub fn describe(error: &dyn std::error::Error) -> String {
     // `successors` walks the chain of causes, like following `__cause__` in Python.
     std::iter::successors(Some(error), |error| error.source())
         .map(ToString::to_string)

@@ -6,7 +6,6 @@ use eframe::egui::{
     self, Align2, Image, Rect, ScrollArea, Sense, StrokeKind, TextStyle, Ui, Vec2, WidgetInfo,
     pos2, vec2,
 };
-use loreforge_core::library::ids::BookId;
 use loreforge_core::library::model::Book;
 
 use crate::covers::{Cover, CoverCache};
@@ -28,18 +27,18 @@ const PLACEHOLDER_LINES: usize = 6;
 /// * `rows` - Positions in `loaded.books` of the books to show, in order.
 /// * `covers` - The library's cover thumbnails; [`CoverCache::begin_frame`] must have been
 ///   called this frame.
-/// * `selected` - The selected book, drawn outlined.
+/// * `selected` - The selected book's position in `loaded.books`, drawn outlined.
 ///
 /// # Returns
 ///
-/// The book clicked this frame, if any.
+/// The position in `loaded.books` of the book clicked this frame, if any.
 pub fn show(
     ui: &mut Ui,
     loaded: &LoadedLibrary,
     rows: &[usize],
     covers: &mut CoverCache,
-    selected: Option<BookId>,
-) -> Option<BookId> {
+    selected: Option<usize>,
+) -> Option<usize> {
     let spacing = ui.spacing().item_spacing;
     let title_height = ui.text_style_height(&TextStyle::Body);
     let cell = vec2(COVER_WIDTH, COVER_HEIGHT + spacing.y + title_height);
@@ -63,8 +62,8 @@ pub fn show(
                         let book = &loaded.books[row];
                         let cover =
                             covers.cover(book.id, || loaded.library.cover_path(book), ui.ctx());
-                        if book_cell(ui, book, cover, selected == Some(book.id), cell) {
-                            clicked = Some(book.id);
+                        if book_cell(ui, book, cover, selected == Some(row), cell) {
+                            clicked = Some(row);
                         }
                     }
                 });
