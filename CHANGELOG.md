@@ -121,6 +121,9 @@ All notable changes to LoreForge are recorded here. The format follows
   search field, Ctrl+O opens a library, Ctrl+G switches between table and grid, and Ctrl+J opens
   the jobs panel. Single-key shortcuts are ignored while typing in a text box; menus show the
   shortcuts beside their items.
+- `egui_kittest` tests cover every view of the desktop app (shell, table, grid, tag browser,
+  details, editor, jobs panel), including one that draws them all at once in each of the four
+  themes with egui's screen-reader check on every frame.
 - `CalibreLibrary::edit_book` saves a `BookEdit` of any of a book's standard fields in one
   transaction, renaming its folder and rewriting its backup once.
 - `loreforge_core::library::listing::Listing`: the sorted, filtered book list behind the table,

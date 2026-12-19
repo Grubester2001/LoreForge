@@ -703,6 +703,59 @@ mod tests {
     }
 
     #[test]
+    fn a_library_being_opened_says_so() {
+        let folder = crate::library::tests::library_with(&["Dune"]);
+        let mut harness = harness();
+        let ctx = harness.ctx.clone();
+
+        harness
+            .state_mut()
+            .open_library(folder.path().to_owned(), &ctx);
+        harness.step();
+
+        // The loader may already be done on a fast machine; either state is drawn correctly.
+        match harness.state().library {
+            LibraryState::Loading { .. } => {
+                harness.get_by_label(&format!("Opening {}…", folder.path().display()));
+            }
+            _ => {
+                harness.get_by_label("1 book");
+            }
+        }
+    }
+
+    #[test]
+    fn every_view_draws_in_every_theme() {
+        let folder = crate::library::tests::library_with(&["Dune", "Emma"]);
+        let mut harness = harness();
+        open_and_wait(&mut harness, folder.path());
+        harness.get_by_label("Authors (1)").click();
+        harness.run();
+        harness.key_press(egui::Key::ArrowDown);
+        harness.run();
+        harness.key_press_modifiers(Modifiers::COMMAND, egui::Key::G);
+        harness.run();
+        harness.key_press_modifiers(Modifiers::COMMAND, egui::Key::J);
+        harness.run();
+        harness.key_press(egui::Key::E);
+        harness.run();
+
+        for theme in Theme::ALL {
+            harness.state_mut().theme = theme;
+            // Each frame also checks that every widget has a name for screen readers.
+            harness.run();
+            // The details panel's button and the open editor's heading.
+            assert_eq!(harness.get_all_by_label("Edit metadata").count(), 2);
+            harness.get_by_label("Jobs");
+            harness.get_by_label("Test Author (2)");
+            assert_eq!(
+                harness.ctx.global_style().visuals.panel_fill,
+                theme.visuals().panel_fill
+            );
+        }
+    }
+
+    #[test]
     fn a_library_that_cannot_be_opened_is_reported() {
         let folder = tempfile::tempdir().expect("temp dir");
         let mut harness = harness();
