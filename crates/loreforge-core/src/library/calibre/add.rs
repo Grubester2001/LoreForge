@@ -25,8 +25,9 @@ use super::cover::{COVER_FILE, JPEG_START};
 use super::files::{ContentHash, FileStamp, LibraryFiles};
 use super::layout::{book_folder, file_stem};
 use super::write::{
-    PUBLISHERS, SERIES, TAGS, UNKNOWN, link_authors, mark_dirty, non_blank, replace_links,
-    unique_names, write_comments, write_identifier, write_languages, write_rating,
+    PUBLISHERS, SERIES, SortColumn, TAGS, UNKNOWN, link_authors, mark_dirty, non_blank,
+    replace_links, unique_names, write_comments, write_identifier, write_languages, write_rating,
+    write_sort,
 };
 use super::{
     CalibreLibrary, LibraryError, UNDEFINED_DATE_TEXT, author_name_from_db, format_timestamp,
@@ -292,14 +293,10 @@ impl CalibreLibrary {
         write_comments(&transaction, id, book.comments.as_deref())?;
         // A sort given by the book file wins over the derived one, as in Calibre.
         if let Some(sort) = non_blank(book.title_sort.as_deref()) {
-            transaction
-                .prepare_cached("UPDATE books SET sort = ?1 WHERE id = ?2")?
-                .execute(params![sort, id])?;
+            write_sort(&transaction, id, SortColumn::Title, sort)?;
         }
         if let Some(sort) = non_blank(book.author_sort.as_deref()) {
-            transaction
-                .prepare_cached("UPDATE books SET author_sort = ?1 WHERE id = ?2")?
-                .execute(params![sort, id])?;
+            write_sort(&transaction, id, SortColumn::Authors, sort)?;
         }
         let cover = book
             .cover

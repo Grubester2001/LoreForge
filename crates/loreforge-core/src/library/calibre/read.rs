@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
+use indexmap::IndexMap;
 use rusqlite::{Connection, Row};
 
 use super::custom::merge_value;
@@ -93,7 +94,7 @@ const LANGUAGES: Query<'static> = Query {
 const IDENTIFIERS: Query<'static> = Query {
     select: "SELECT book, type, val FROM identifiers",
     book_column: "book",
-    order: "",
+    order: "id",
 };
 const COMMENTS: Query<'static> = Query {
     select: "SELECT book, text FROM comments",
@@ -322,7 +323,7 @@ fn book_from_row(row: &Row<'_>) -> rusqlite::Result<Book> {
         publisher: None,
         rating: None,
         languages: Vec::new(),
-        identifiers: BTreeMap::new(),
+        identifiers: IndexMap::new(),
         comments: None,
         files: Vec::new(),
         path: row.get(6)?,

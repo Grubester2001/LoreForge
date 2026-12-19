@@ -5,6 +5,7 @@
 
 use std::collections::BTreeMap;
 
+use indexmap::IndexMap;
 use jiff::Timestamp;
 use uuid::Uuid;
 
@@ -128,8 +129,9 @@ pub struct Book {
     pub rating: Option<Rating>,
     /// ISO 639 language codes, primary language first.
     pub languages: Vec<String>,
-    /// External identifiers by scheme, e.g. `"isbn" -> "9780441013593"`.
-    pub identifiers: BTreeMap<String, String>,
+    /// External identifiers by scheme, e.g. `"isbn" -> "9780441013593"`, in the order the
+    /// library stores them (the order Calibre writes them in a book's `metadata.opf`).
+    pub identifiers: IndexMap<String, String>,
     /// Description, usually HTML.
     pub comments: Option<String>,
     /// Stored files, one per format.

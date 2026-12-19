@@ -98,9 +98,9 @@ fn split_leading_article(title: &str) -> Option<(&str, &str)> {
 /// Compute the sort form of one author name, as Calibre does by default.
 ///
 /// The surname moves to the front ("Frank Herbert" becomes "Herbert, Frank"). Honorifics such as
-/// "Dr." are dropped, suffixes such as "Jr." stay at the end, parenthesised nicknames are
-/// skipped, and names that already contain a comma or look like an organisation are kept as they
-/// are.
+/// "Dr." are dropped, suffixes such as "Jr." stay at the end, bracketed parts such as a nickname
+/// in parentheses are skipped, and names that already contain a comma, look like an
+/// organisation, or have fewer than two words outside brackets are kept as they are.
 ///
 /// # Arguments
 ///
@@ -125,10 +125,12 @@ pub fn author_sort(name: &str) -> Cow<'_, str> {
         return Cow::Borrowed(name);
     }
 
-    let tokens = name_tokens(name);
-    if tokens
-        .iter()
-        .any(|token| matches_any(token, &CORPORATE_WORDS))
+    let unbracketed = remove_bracketed(name);
+    let tokens: Vec<&str> = unbracketed.split_whitespace().collect();
+    if tokens.len() < 2
+        || tokens
+            .iter()
+            .any(|token| matches_any(token, &CORPORATE_WORDS))
     {
         return Cow::Borrowed(name);
     }
@@ -149,7 +151,7 @@ pub fn author_sort(name: &str) -> Cow<'_, str> {
 
     match given {
         [] => Cow::Borrowed(""),
-        [single] if suffixes.is_empty() => Cow::Borrowed(single),
+        [single] if suffixes.is_empty() => Cow::Owned((*single).to_owned()),
         [single] => Cow::Owned(format!("{single} {}", suffixes.join(" "))),
         [first_names @ .., surname] => {
             let mut sorted = format!("{surname}, {}", first_names.join(" "));
@@ -162,21 +164,28 @@ pub fn author_sort(name: &str) -> Cow<'_, str> {
     }
 }
 
-/// Split a name into words, skipping any parenthesised part such as a nickname.
-fn name_tokens(name: &str) -> Vec<&str> {
-    let mut in_parentheses = false;
-    name.split_whitespace()
-        .filter(|token| {
-            let skip = in_parentheses || token.starts_with('(');
-            if token.starts_with('(') {
-                in_parentheses = true;
-            }
-            if token.ends_with(')') {
-                in_parentheses = false;
-            }
-            !skip
-        })
-        .collect()
+/// `name` without its bracketed parts, as Calibre removes them: text inside `()`, `[]` or `{}`
+/// (nested to any depth, each kind counted separately) is dropped along with the brackets, and
+/// so is a closing bracket that closes nothing. An unclosed bracket drops the rest of the name.
+fn remove_bracketed(name: &str) -> Cow<'_, str> {
+    const OPENING: [char; 3] = ['(', '[', '{'];
+    const CLOSING: [char; 3] = [')', ']', '}'];
+    if !name.contains(OPENING) && !name.contains(CLOSING) {
+        return Cow::Borrowed(name);
+    }
+    // How many of each kind of bracket are open.
+    let mut depths = [0_usize; 3];
+    let mut kept = String::with_capacity(name.len());
+    for character in name.chars() {
+        if let Some(kind) = OPENING.iter().position(|&open| open == character) {
+            depths[kind] += 1;
+        } else if let Some(kind) = CLOSING.iter().position(|&close| close == character) {
+            depths[kind] = depths[kind].saturating_sub(1);
+        } else if depths.iter().all(|&depth| depth == 0) {
+            kept.push(character);
+        }
+    }
+    Cow::Owned(kept)
 }
 
 /// Case-insensitive match of `token` against `words`, exactly as written.
@@ -287,6 +296,17 @@ mod tests {
             ("Dr Dr John Smith", "Smith, John"),
             ("John\tSmith", "Smith, John"),
             ("Junior Senior", "Junior Senior"),
+            ("Ann [x] [y] Bee", "Bee, Ann"),
+            ("Ann a(b)c Dee", "Dee, Ann ac"),
+            ("Ann {x} Bee Jr.", "Bee, Ann Jr."),
+            ("Ann (a) b) Bee", "Bee, Ann b"),
+            ("Ann [a (b] c) Bee", "Bee, Ann"),
+            ("Ann ) Bee", "Bee, Ann"),
+            ("Ann ((x) Bee", "Ann ((x) Bee"),
+            ("Ann (x] Bee", "Ann (x] Bee"),
+            ("Ann (x)", "Ann (x)"),
+            ("[x]", "[x]"),
+            ("P ; Q", "Q, P ;"),
         ];
         for (name, expected) in cases {
             assert_eq!(author_sort(name), expected, "author {name:?}");

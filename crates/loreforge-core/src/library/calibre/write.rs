@@ -7,17 +7,21 @@
 //! Changing a book's title or first author also renames its folder and files the way Calibre
 //! would. After each change the book's `metadata.opf` backup is rewritten.
 
+use std::borrow::Cow;
+
 use jiff::Timestamp;
 use rusqlite::types::FromSql;
 use rusqlite::{OptionalExtension, ToSql, Transaction, params};
 
 use super::relocate::relocate_book;
 use super::{
-    CalibreLibrary, LibraryError, UNDEFINED_DATE_TEXT, author_name_to_db, format_timestamp,
+    CalibreLibrary, LibraryError, UNDEFINED_DATE_TEXT, author_name_from_db, author_name_to_db,
+    format_timestamp,
 };
 use crate::library::ids::{AuthorId, BookId};
 use crate::library::model::Rating;
 use crate::library::sort::{author_sort, join_author_sorts};
+use crate::text::language_code;
 
 /// Title and author Calibre uses when none is given.
 pub(super) const UNKNOWN: &str = "Unknown";
@@ -217,8 +221,9 @@ impl CalibreLibrary {
     /// # Arguments
     ///
     /// * `book` - The book to change.
-    /// * `codes` - ISO 639 codes such as `"eng"`, primary language first. Codes are trimmed and
-    ///   lower-cased; blank and repeated codes are skipped.
+    /// * `codes` - Languages, primary first: ISO 639 codes such as `"eng"` or `"en"`, or English
+    ///   names such as `"French"`. Each is stored as its ISO 639-3 code, as Calibre stores it;
+    ///   unknown languages and repeats are skipped.
     ///
     /// # Errors
     ///
@@ -357,6 +362,11 @@ pub(super) enum Folders {
 /// Link `book` to exactly the authors `names` (in order, already deduplicated and non-empty),
 /// creating authors that do not exist yet, recompute its author sort, and delete previously
 /// linked authors no book uses any more.
+///
+/// As in Calibre, `&` in a name is stored as `;` (it separates authors), and a name that
+/// differs from an existing author only in letter case renames that author for every book. The
+/// other books' author sorts are recomputed with the new name's sort (the author's own stored
+/// sort is kept, as Calibre keeps it) and they are marked changed.
 pub(super) fn link_authors(
     transaction: &Transaction<'_>,
     book: BookId,
@@ -368,20 +378,36 @@ pub(super) fn link_authors(
         .execute([book])?;
 
     let mut sorts = Vec::with_capacity(names.len());
-    for name in names {
-        let stored_name = author_name_to_db(name);
+    for &name in names {
+        let name = if name.contains('&') {
+            Cow::Owned(name.replace('&', ";"))
+        } else {
+            Cow::Borrowed(name)
+        };
+        let stored_name = author_name_to_db(&name);
         transaction
             .prepare_cached(
                 "INSERT INTO authors(name, sort) VALUES (?1, ?2) ON CONFLICT(name) DO NOTHING",
             )?
-            .execute(params![stored_name, author_sort(name)])?;
+            .execute(params![stored_name, author_sort(&name)])?;
+        let renamed = rename_case(transaction, "authors", "name", &stored_name)?;
         let (author, sort): (AuthorId, Option<String>) = transaction
             .prepare_cached("SELECT id, sort FROM authors WHERE name = ?1")?
             .query_row([&stored_name], |row| Ok((row.get(0)?, row.get(1)?)))?;
         transaction
             .prepare_cached("INSERT INTO books_authors_link(book, author) VALUES (?1, ?2)")?
             .execute(params![book, author])?;
-        sorts.push(sort.unwrap_or_else(|| author_sort(name).into_owned()));
+        if renamed {
+            let new_sort = author_sort(&name).into_owned();
+            let others: Vec<BookId> =
+                linked_books(transaction, "books_authors_link", "author", author)?;
+            for other in others.into_iter().filter(|&other| other != book) {
+                refresh_author_sort(transaction, other, author, &new_sort)?;
+            }
+            sorts.push(new_sort);
+        } else {
+            sorts.push(sort.unwrap_or_else(|| author_sort(&name).into_owned()));
+        }
     }
     transaction
         .prepare_cached("UPDATE books SET author_sort = ?1 WHERE id = ?2")?
@@ -398,6 +424,74 @@ pub(super) fn link_authors(
     )
 }
 
+/// Give the value `value_column = value` its spelling `value` when it is stored with different
+/// letter case (value columns compare ignoring ASCII case, like Calibre's `NOCASE` columns).
+///
+/// # Returns
+///
+/// Whether the value was renamed.
+fn rename_case<V: ToSql>(
+    transaction: &Transaction<'_>,
+    value_table: &str,
+    value_column: &str,
+    value: V,
+) -> rusqlite::Result<bool> {
+    let changed = transaction
+        .prepare_cached(&format!(
+            "UPDATE {value_table} SET {value_column} = ?1 \
+             WHERE {value_column} = ?1 AND {value_column} <> ?1 COLLATE BINARY"
+        ))?
+        .execute([value])?;
+    Ok(changed > 0)
+}
+
+/// The books linked to the value `id` through `link_table`.
+fn linked_books(
+    transaction: &Transaction<'_>,
+    link_table: &str,
+    link_column: &str,
+    id: impl ToSql,
+) -> rusqlite::Result<Vec<BookId>> {
+    transaction
+        .prepare_cached(&format!(
+            "SELECT book FROM {link_table} WHERE {link_column} = ?1"
+        ))?
+        .query_map([id], |row| row.get(0))?
+        .collect()
+}
+
+/// Recompute `book`'s author sort after the author `renamed` changed case, giving that author
+/// the sort `renamed_sort` and the others their stored sorts, and mark the book changed.
+fn refresh_author_sort(
+    transaction: &Transaction<'_>,
+    book: BookId,
+    renamed: AuthorId,
+    renamed_sort: &str,
+) -> rusqlite::Result<()> {
+    let sorts: Vec<String> = transaction
+        .prepare_cached(
+            "SELECT authors.id, authors.sort, authors.name FROM books_authors_link AS link \
+             JOIN authors ON authors.id = link.author WHERE link.book = ?1 ORDER BY link.id",
+        )?
+        .query_map([book], |row| {
+            let author: AuthorId = row.get(0)?;
+            if author == renamed {
+                return Ok(renamed_sort.to_owned());
+            }
+            let sort: Option<String> = row.get(1)?;
+            let name: String = row.get(2)?;
+            Ok(sort.unwrap_or_else(|| author_sort(&author_name_from_db(name)).into_owned()))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    transaction
+        .prepare_cached("UPDATE books SET author_sort = ?1 WHERE id = ?2")?
+        .execute(params![
+            join_author_sorts(sorts.iter().map(String::as_str)),
+            book
+        ])?;
+    mark_dirty(transaction, book)
+}
+
 /// Set `book`'s title (trimmed, and "Unknown" when empty, as in Calibre) and its title sort.
 ///
 /// The sort is set here, as Calibre sets it, because the library's own trigger compares titles
@@ -410,6 +504,32 @@ pub(super) fn write_title(
     transaction
         .prepare_cached("UPDATE books SET title = ?1, sort = title_sort(?1) WHERE id = ?2")?
         .execute(params![non_empty_or_unknown(title.trim()), book])?;
+    Ok(())
+}
+
+/// A sort column of the `books` table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum SortColumn {
+    /// The title sort, `books.sort`.
+    Title,
+    /// The author sort, `books.author_sort`.
+    Authors,
+}
+
+/// Set one of `book`'s sorts to `sort`, trimmed.
+pub(super) fn write_sort(
+    transaction: &Transaction<'_>,
+    book: BookId,
+    column: SortColumn,
+    sort: &str,
+) -> rusqlite::Result<()> {
+    let sql = match column {
+        SortColumn::Title => "UPDATE books SET sort = ?1 WHERE id = ?2",
+        SortColumn::Authors => "UPDATE books SET author_sort = ?1 WHERE id = ?2",
+    };
+    transaction
+        .prepare_cached(sql)?
+        .execute(params![sort.trim(), book])?;
     Ok(())
 }
 
@@ -437,27 +557,25 @@ pub(super) fn write_rating(
     replace_links(transaction, book, RATINGS, half_stars.as_slice())
 }
 
-/// Replace `book`'s languages with `codes`, trimmed and lower-cased, blanks and repeats
-/// skipped.
+/// Replace `book`'s languages with `codes`, each read as Calibre reads a language (a code such
+/// as `en`, `fra` or `pt-BR`, or an English name such as `German`) and stored as its ISO 639-3
+/// code; unknown languages and repeats are skipped.
 pub(super) fn write_languages<S: AsRef<str>>(
     transaction: &Transaction<'_>,
     book: BookId,
     codes: &[S],
 ) -> rusqlite::Result<()> {
-    let mut lowered: Vec<String> = Vec::with_capacity(codes.len());
-    for code in codes
-        .iter()
-        .map(|code| code.as_ref().trim().to_ascii_lowercase())
-    {
-        if !code.is_empty() && !lowered.contains(&code) {
-            lowered.push(code);
+    let mut canonical: Vec<String> = Vec::with_capacity(codes.len());
+    for code in codes.iter().filter_map(|code| language_code(code.as_ref())) {
+        if !canonical.contains(&code) {
+            canonical.push(code);
         }
     }
-    replace_links(transaction, book, LANGUAGES, &lowered)
+    replace_links(transaction, book, LANGUAGES, &canonical)
 }
 
-/// Add or replace one of `book`'s identifiers. The scheme is lower-cased with `:` and `,`
-/// removed, as Calibre requires; a blank scheme or value is skipped.
+/// Add, replace or (given a blank value) remove one of `book`'s identifiers. The scheme is
+/// lower-cased with `:` and `,` removed, as Calibre requires; a blank scheme is skipped.
 pub(super) fn write_identifier(
     transaction: &Transaction<'_>,
     book: BookId,
@@ -471,12 +589,22 @@ pub(super) fn write_identifier(
         .flat_map(char::to_lowercase)
         .collect();
     let value = value.trim();
-    if scheme.is_empty() || value.is_empty() {
+    if scheme.is_empty() {
         return Ok(());
     }
-    transaction
-        .prepare_cached("INSERT OR REPLACE INTO identifiers(book, type, val) VALUES (?1, ?2, ?3)")?
-        .execute(params![book, scheme, value])?;
+    if value.is_empty() {
+        transaction
+            .prepare_cached("DELETE FROM identifiers WHERE book = ?1 AND type = ?2")?
+            .execute(params![book, scheme])?;
+    } else {
+        // An upsert keeps a changed identifier in its place (its row id), as Calibre does.
+        transaction
+            .prepare_cached(
+                "INSERT INTO identifiers(book, type, val) VALUES (?1, ?2, ?3) \
+                 ON CONFLICT(book, type) DO UPDATE SET val = excluded.val",
+            )?
+            .execute(params![book, scheme, value])?;
+    }
     Ok(())
 }
 
@@ -514,7 +642,9 @@ pub(super) fn write_published(
 }
 
 /// Link `book` to exactly `values` (in order), creating values that do not exist yet and
-/// deleting previously linked values that no book uses any more.
+/// deleting previously linked values that no book uses any more. A value that differs from a
+/// stored one only in letter case renames it, as in Calibre, and every other book linked to it
+/// is marked changed.
 pub(super) fn replace_links<V: ToSql>(
     transaction: &Transaction<'_>,
     book: BookId,
@@ -551,6 +681,16 @@ pub(super) fn replace_links<V: ToSql>(
         })?;
         for (position, value) in values.iter().enumerate() {
             insert_value.execute([value])?;
+            if rename_case(transaction, value_table, value_column, value)? {
+                let id: i64 = transaction
+                    .prepare_cached(&format!(
+                        "SELECT id FROM {value_table} WHERE {value_column} = ?1"
+                    ))?
+                    .query_row([value], |row| row.get(0))?;
+                for other in linked_books(transaction, link_table, link_column, id)? {
+                    mark_dirty(transaction, other)?;
+                }
+            }
             if ordered {
                 let order = i64::try_from(position).unwrap_or(i64::MAX);
                 insert_link.execute(params![book, value, order])?;
@@ -667,6 +807,75 @@ mod tests {
             .expect("count rows")
     }
 
+    /// A second book in `library`, for changes that reach other books.
+    fn add_book(library: &CalibreLibrary, title: &str) -> BookId {
+        library
+            .conn
+            .execute(
+                "INSERT INTO books(title, path) VALUES (?1, 'c/d (2)')",
+                [title],
+            )
+            .expect("insert book");
+        BookId::new(library.conn.last_insert_rowid())
+    }
+
+    fn dirty_books(library: &CalibreLibrary) -> Vec<i64> {
+        library
+            .conn
+            .prepare("SELECT book FROM metadata_dirtied ORDER BY book")
+            .and_then(|mut statement| statement.query_map([], |row| row.get(0))?.collect())
+            .expect("read dirty books")
+    }
+
+    #[test]
+    fn a_change_of_case_renames_the_tag_for_every_book() -> Result<(), LibraryError> {
+        let (mut library, first) = library_with_book("One");
+        let second = add_book(&library, "Two");
+        library.set_tags(first, &["Sci", "Keep"])?;
+        library.conn.execute("DELETE FROM metadata_dirtied", [])?;
+
+        library.set_tags(second, &["sci"])?;
+
+        assert_eq!(library.book(first)?.tags, ["sci", "Keep"]);
+        assert_eq!(library.book(second)?.tags, ["sci"]);
+        assert_eq!(count(&library, "tags"), 2);
+        assert_eq!(dirty_books(&library), [first.get(), second.get()]);
+        Ok(())
+    }
+
+    #[test]
+    fn a_change_of_case_renames_the_author_for_every_book() -> Result<(), LibraryError> {
+        let (mut library, first) = library_with_book("One");
+        let second = add_book(&library, "Two");
+        library.set_authors(first, &["Bo Body", "X"])?;
+        library.conn.execute("DELETE FROM metadata_dirtied", [])?;
+
+        library.set_authors(second, &["bo body"])?;
+
+        let first_book = library.book(first)?;
+        let names: Vec<&str> = first_book.authors.iter().map(|a| a.name.as_str()).collect();
+        assert_eq!(names, ["bo body", "X"]);
+        // As in Calibre: the books' sorts follow the new name, the author's stored sort stays.
+        assert_eq!(first_book.author_sort, "body, bo & X");
+        assert_eq!(library.book(second)?.author_sort, "body, bo");
+        assert_eq!(first_book.authors[0].sort, "Body, Bo");
+        assert_eq!(dirty_books(&library), [first.get(), second.get()]);
+        Ok(())
+    }
+
+    #[test]
+    fn ampersands_in_author_names_become_semicolons() -> Result<(), LibraryError> {
+        let (mut library, id) = library_with_book("One");
+
+        library.set_authors(id, &["P & Q", "R"])?;
+
+        let book = only_book(&library);
+        let names: Vec<&str> = book.authors.iter().map(|a| a.name.as_str()).collect();
+        assert_eq!(names, ["P ; Q", "R"]);
+        assert_eq!(book.author_sort, "Q, P ; & R");
+        Ok(())
+    }
+
     #[test]
     fn set_title_updates_sort_and_marks_dirty() -> Result<(), LibraryError> {
         let (mut library, id) = library_with_book("Old");
@@ -764,7 +973,8 @@ mod tests {
 
         library.set_tags(id, &["SciFi", "classic", "scifi", ""])?;
 
-        assert_eq!(only_book(&library).tags, ["scifi", "classic"]);
+        // The first spelling given renames the stored tag, as in Calibre.
+        assert_eq!(only_book(&library).tags, ["SciFi", "classic"]);
         assert_eq!(count(&library, "tags"), 2);
         Ok(())
     }
@@ -834,12 +1044,12 @@ mod tests {
     }
 
     #[test]
-    fn languages_keep_order_and_lowercase() -> Result<(), LibraryError> {
+    fn languages_keep_order_and_become_codes() -> Result<(), LibraryError> {
         let (mut library, id) = library_with_book("Dune");
 
-        library.set_languages(id, &["FRA", "eng", "fra", " "])?;
+        library.set_languages(id, &["FRA", "eng", "fr", " ", "German", "bogus"])?;
 
-        assert_eq!(only_book(&library).languages, ["fra", "eng"]);
+        assert_eq!(only_book(&library).languages, ["fra", "eng", "deu"]);
         Ok(())
     }
 

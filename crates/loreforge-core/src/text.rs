@@ -1,5 +1,5 @@
 //! Text rules Calibre applies to metadata everywhere: splitting author lists, title case and
-//! the other case changes its editors offer.
+//! the other case changes its editors offer, and reading language names and codes.
 
 use std::sync::LazyLock;
 
@@ -177,6 +177,24 @@ pub fn swap_case(text: &str) -> String {
     swapped
 }
 
+/// An ISO 639-2/3 code for a language tag such as `en-US`, `fr`, `deu` or `und`, or an
+/// English language name such as `French`, as Calibre's `canonicalize_lang` reads it.
+#[must_use]
+pub fn language_code(tag: &str) -> Option<String> {
+    let lower = tag.trim().to_lowercase();
+    let primary = lower.split(['-', '_']).next()?.trim();
+    let code = match primary.len() {
+        0 => return None,
+        3 if primary == "und" => return Some(primary.to_owned()),
+        2 => isolang::Language::from_639_1(primary),
+        3 => isolang::Language::from_639_3(primary),
+        _ => None,
+    };
+    // Anything else, or a code that does not exist, may be a language's name.
+    code.or_else(|| isolang::Language::from_name_lowercase(primary))
+        .map(|language| language.to_639_3().to_owned())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -214,5 +232,19 @@ mod tests {
         );
         assert_eq!(split_authors(" & "), Vec::<String>::new());
         assert_eq!(split_authors("Anderson"), ["Anderson"]);
+    }
+
+    #[test]
+    fn languages_become_three_letter_codes() {
+        assert_eq!(language_code("en-US").as_deref(), Some("eng"));
+        assert_eq!(language_code("EN").as_deref(), Some("eng"));
+        assert_eq!(language_code("pt_BR").as_deref(), Some("por"));
+        assert_eq!(language_code("deu").as_deref(), Some("deu"));
+        assert_eq!(language_code("und").as_deref(), Some("und"));
+        assert_eq!(language_code("xx-bogus"), None);
+        assert_eq!(language_code(" English ").as_deref(), Some("eng"));
+        assert_eq!(language_code("french").as_deref(), Some("fra"));
+        // Calibre does not map bibliographic codes.
+        assert_eq!(language_code("ger"), None);
     }
 }

@@ -13,7 +13,8 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use loreforge_core::library::calibre::{
     AddOutcome, BulkEdit, CalibreLibrary, CaseChange, DATABASE_FILE, Duplicates, FieldChange,
-    OPF_FILE, OpenMode, SIDECAR_FILE, SeriesChange, SeriesNumbering,
+    OPF_FILE, OpenMode, SIDECAR_FILE, SearchField, SearchReplace, SeriesChange, SeriesNumbering,
+    WriteMode,
 };
 use loreforge_core::library::ids::BookId;
 use loreforge_core::library::import::{FileNamePattern, NewBook, group_files};
@@ -1003,7 +1004,7 @@ fn as_calibre_lists(book: &loreforge_core::library::model::Book) -> Value {
         "tags": book.tags,
         "series_index": book.series.as_ref().map_or(1.0, |series| series.index),
         "languages": book.languages,
-        "identifiers": book.identifiers,
+        "identifiers": book.identifiers.iter().collect::<std::collections::BTreeMap<_, _>>(),
         "pubdate": date(book.published),
         "uuid": book.uuid.map(|uuid| uuid.to_string()),
     });
@@ -1323,6 +1324,369 @@ fn bulk_edits_match_calibre() {
     );
     // Calibre gives a book without languages its interface language in the backup, which
     // LoreForge leaves out on purpose (a restore would otherwise invent a language).
+    let calibre_backups: Vec<(PathBuf, String)> = backups(&by_calibre)
+        .into_iter()
+        .map(|(path, text)| {
+            (
+                path,
+                text.replace("\n        <dc:language>en</dc:language>", ""),
+            )
+        })
+        .collect();
+    assert_eq!(backups(&by_loreforge), calibre_backups);
+    assert_check_library_clean(&by_loreforge);
+}
+
+/// One search and replace, as the options of Calibre's "Search & replace" tab: fields by
+/// Calibre's names (`sort` is the title sort), `mode` 0 to replace, 1 to prepend, 2 to append.
+#[derive(Debug, Clone, Copy)]
+struct SearchCase {
+    source: &'static str,
+    identifier: &'static str,
+    search: &'static str,
+    replacement: &'static str,
+    regex: bool,
+    case_sensitive: bool,
+    function: &'static str,
+    destination: &'static str,
+    destination_identifier: &'static str,
+    mode: u8,
+    split: bool,
+}
+
+/// A character search in the title with Calibre's default options.
+const SEARCH: SearchCase = SearchCase {
+    source: "title",
+    identifier: "",
+    search: "",
+    replacement: "",
+    regex: false,
+    case_sensitive: false,
+    function: "",
+    destination: "",
+    destination_identifier: "",
+    mode: 0,
+    split: true,
+};
+
+/// The searches of [`search_and_replace_matches_calibre`], applied in order to every book.
+const SEARCH_CASES: &[SearchCase] = &[
+    SearchCase {
+        source: "tags",
+        search: "^",
+        replacement: "z",
+        regex: true,
+        destination: "comments",
+        ..SEARCH
+    },
+    SearchCase {
+        source: "tags",
+        search: "i",
+        replacement: "I",
+        ..SEARCH
+    },
+    SearchCase {
+        search: "OF",
+        replacement: "0f",
+        case_sensitive: true,
+        function: "capitalize",
+        ..SEARCH
+    },
+    SearchCase {
+        search: r"(\w+)$",
+        replacement: r"[\1] \g<0>",
+        regex: true,
+        function: "upper",
+        ..SEARCH
+    },
+    SearchCase {
+        source: "sort",
+        search: "^",
+        replacement: "x",
+        regex: true,
+        ..SEARCH
+    },
+    SearchCase {
+        source: "authors",
+        search: "Dickens",
+        replacement: "",
+        ..SEARCH
+    },
+    SearchCase {
+        source: "author_sort",
+        search: "Tolkien",
+        replacement: "Q",
+        ..SEARCH
+    },
+    SearchCase {
+        source: "series",
+        search: "Saga",
+        replacement: "Cycle",
+        ..SEARCH
+    },
+    SearchCase {
+        search: r"^\[(\w)\w*\].*",
+        replacement: r"\1",
+        regex: true,
+        destination: "series",
+        mode: 2,
+        ..SEARCH
+    },
+    SearchCase {
+        search: "^.",
+        replacement: "P",
+        regex: true,
+        destination: "publisher",
+        mode: 1,
+        ..SEARCH
+    },
+    SearchCase {
+        source: "identifiers",
+        identifier: "isbn",
+        search: "9780441013593",
+        replacement: "",
+        destination_identifier: "isbn",
+        ..SEARCH
+    },
+    SearchCase {
+        source: "identifiers",
+        identifier: "goodreads",
+        search: "9",
+        replacement: "x",
+        destination_identifier: "goodreads",
+        ..SEARCH
+    },
+    SearchCase {
+        search: "^",
+        replacement: "4",
+        regex: true,
+        destination: "identifiers",
+        destination_identifier: "amazon",
+        ..SEARCH
+    },
+    SearchCase {
+        source: "languages",
+        search: "eng",
+        replacement: "English",
+        ..SEARCH
+    },
+    SearchCase {
+        search: "^.*$",
+        replacement: "French, de",
+        regex: true,
+        destination: "languages",
+        mode: 2,
+        ..SEARCH
+    },
+    SearchCase {
+        source: "comments",
+        search: "zFiction",
+        replacement: "",
+        ..SEARCH
+    },
+    SearchCase {
+        search: "^.*$",
+        replacement: "7",
+        regex: true,
+        destination: "rating",
+        ..SEARCH
+    },
+    SearchCase {
+        source: "authors",
+        search: "^",
+        replacement: "",
+        regex: true,
+        destination: "tags",
+        mode: 2,
+        ..SEARCH
+    },
+    SearchCase {
+        source: "publisher",
+        search: "^P(.*)$",
+        replacement: r"A, B & C\1",
+        regex: true,
+        destination: "authors",
+        mode: 2,
+        split: false,
+        ..SEARCH
+    },
+];
+
+/// Calibre's side of [`search_and_replace_matches_calibre`]: each case runs through the bulk
+/// metadata editor's own search and replace methods, bound to a stand-in for its dialog whose
+/// widgets hold the case's options, and the results are stored with `set_field` as the dialog
+/// stores them. `CASES` is replaced with the cases as JSON.
+const CALIBRE_SEARCH_STEPS: &str = r"
+import json, sys
+from collections import defaultdict
+from calibre.db.legacy import LibraryDatabase
+from calibre.gui2.dialogs import metadata_bulk
+
+Dialog = metadata_bulk.MetadataBulkDialog
+
+class Widget:
+    def __init__(self, value='', index=0, data=(), checked=False):
+        self.value, self.index, self.data, self.checked = value, index, data, checked
+    def currentText(self): return self.value
+    def text(self): return self.value
+    def setText(self, value): self.value = value
+    def currentIndex(self): return self.index
+    def itemData(self, index): return self.data[index]
+    def isChecked(self): return self.checked
+    def value(self): return 0
+
+class Stub:
+    pass
+
+for name in dir(Dialog):
+    if name.startswith('s_r_') and callable(getattr(Dialog, name)) and name not in (
+            's_r_functions', 's_r_match_modes', 's_r_replace_modes'):
+        setattr(Stub, name, getattr(Dialog, name))
+Stub.do_search_replace = Dialog.do_search_replace
+FUNCTIONS = {'': lambda text: text, 'lower': metadata_bulk.icu_lower,
+             'upper': metadata_bulk.icu_upper, 'title': metadata_bulk.titlecase,
+             'capitalize': metadata_bulk.capitalize}
+
+db = LibraryDatabase(sys.argv[-1])
+cache = db.new_api
+fields = cache.field_metadata
+for case in json.loads('''CASES'''):
+    stub = Stub()
+    stub.db, stub.metadata_for_field = db, lambda key: fields[key]
+    stub.destination_field_fm = fields[case['destination'] or case['source']]
+    stub.search_field = Widget(data=[case['source']])
+    stub.destination_field = Widget(data=[case['destination']])
+    stub.search_mode = Widget(index=1 if case['regex'] else 0)
+    stub.case_sensitive = Widget(checked=case['case_sensitive'])
+    stub.search_for = Widget(case['search'])
+    stub.replace_with = Widget(case['replacement'])
+    stub.replace_func = Widget(case['function'])
+    stub.replace_mode = Widget(index=case['mode'])
+    stub.comma_separated = Widget(checked=case['split'])
+    stub.s_r_src_ident = Widget(case['identifier'])
+    stub.s_r_dst_ident = Widget(case['destination_identifier'])
+    stub.s_r_template, stub.test_text, stub.test_result = Widget(), Widget(), Widget()
+    stub.s_r_functions, stub.s_r_error, stub.s_r_number_of_books = FUNCTIONS, None, 0
+    stub.s_r_set_colors = lambda: None
+    stub.set_field_calls = defaultdict(dict)
+    stub.s_r_paint_results(None)
+    assert stub.s_r_error is None, stub.s_r_error
+    for book in sorted(cache.all_book_ids()):
+        stub.do_search_replace(book)
+    for field, values in stub.set_field_calls.items():
+        cache.set_field(field, values)
+cache.dump_metadata()
+";
+
+/// A LoreForge field for a Calibre field name (and identifier type).
+fn search_field(name: &str, identifier: &str) -> SearchField {
+    match name {
+        "title" => SearchField::Title,
+        "sort" => SearchField::TitleSort,
+        "authors" => SearchField::Authors,
+        "author_sort" => SearchField::AuthorSort,
+        "tags" => SearchField::Tags,
+        "series" => SearchField::Series,
+        "publisher" => SearchField::Publisher,
+        "comments" => SearchField::Comments,
+        "languages" => SearchField::Languages,
+        "rating" => SearchField::Rating,
+        "identifiers" if identifier.is_empty() => SearchField::Identifiers,
+        "identifiers" => SearchField::Identifier(identifier.to_owned()),
+        other => panic!("no search field {other}"),
+    }
+}
+
+/// The LoreForge search and replace for `case`.
+fn search_replace(case: &SearchCase) -> SearchReplace {
+    let source = search_field(case.source, case.identifier);
+    let mut builder = if case.regex {
+        SearchReplace::regex(source, case.search, case.replacement)
+    } else {
+        SearchReplace::characters(source, case.search, case.replacement)
+    };
+    builder = builder
+        .case_sensitive(case.case_sensitive)
+        .split(case.split);
+    if !case.destination.is_empty() {
+        let mode =
+            [WriteMode::Replace, WriteMode::Prepend, WriteMode::Append][usize::from(case.mode)];
+        builder = builder.destination(
+            search_field(case.destination, case.destination_identifier),
+            mode,
+        );
+    }
+    let function = match case.function {
+        "" => None,
+        "lower" => Some(CaseChange::LowerCase),
+        "upper" => Some(CaseChange::UpperCase),
+        "title" => Some(CaseChange::TitleCase),
+        "capitalize" => Some(CaseChange::Capitalize),
+        other => panic!("no function {other}"),
+    };
+    if let Some(function) = function {
+        builder = builder.case_change(function);
+    }
+    builder.build().expect("valid search and replace")
+}
+
+#[test]
+#[ignore = "needs Calibre: set LOREFORGE_CALIBREDB"]
+fn search_and_replace_matches_calibre() {
+    let _turn = calibre_turn();
+    let folder = tempfile::tempdir().expect("temp dir");
+    let config = folder.path().join("cfg");
+    std::fs::create_dir(&config).expect("create config folder");
+    let by_calibre = calibre_library_for_bulk_edits(folder.path());
+    run_calibredb(
+        &by_calibre,
+        &[
+            "set_metadata",
+            "1",
+            "--field",
+            "identifiers:goodreads:9,isbn:9780441013593",
+            "--field",
+            "languages:eng,fra",
+            "--field",
+            "publisher:Ace",
+        ],
+    );
+    let by_loreforge = folder.path().join("lf");
+    copy_tree(&by_calibre, &by_loreforge);
+
+    let cases: Vec<Value> = SEARCH_CASES
+        .iter()
+        .map(|case| {
+            serde_json::json!({
+                "source": case.source, "identifier": case.identifier, "search": case.search,
+                "replacement": case.replacement, "regex": case.regex,
+                "case_sensitive": case.case_sensitive, "function": case.function,
+                "destination": case.destination,
+                "destination_identifier": case.destination_identifier, "mode": case.mode,
+                "split": case.split,
+            })
+        })
+        .collect();
+    let cases = serde_json::to_string(&cases).expect("cases as JSON");
+    run_calibre_script(
+        &config,
+        &CALIBRE_SEARCH_STEPS.replace("CASES", &cases.replace('\\', r"\\")),
+        &by_calibre,
+    );
+
+    let mut library =
+        CalibreLibrary::open(&by_loreforge, OpenMode::ReadWrite).expect("open library");
+    let all: Vec<BookId> = (1..=4).map(BookId::new).collect();
+    for case in SEARCH_CASES {
+        let edit = BulkEdit::new().search_replace(search_replace(case));
+        library.bulk_edit(&all, &edit).expect("search and replace");
+    }
+    drop(library);
+
+    assert_eq!(
+        book_summaries(&by_loreforge, true),
+        book_summaries(&by_calibre, true)
+    );
     let calibre_backups: Vec<(PathBuf, String)> = backups(&by_calibre)
         .into_iter()
         .map(|(path, text)| {

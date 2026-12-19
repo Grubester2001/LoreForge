@@ -16,7 +16,8 @@ same picture Calibre does, draws covers for books without one, and keeps a folde
 thumbnails, made in parallel. `loreforge-sources` downloads metadata and covers from Google
 Books and Open Library, ranking and merging the matches the way Calibre does. Books can be
 edited in bulk, and metadata can be read from file names with Calibre-style patterns when
-books are added, together with the metadata and cover inside each file. The desktop app does not show a library yet. The roadmap and checklist live in the shared LoreForge Roadmap & Checklist document.
+books are added, together with the metadata and cover inside each file. Bulk edits include
+Calibre's search and replace, with regular expressions. The desktop app does not show a library yet. The roadmap and checklist live in the shared LoreForge Roadmap & Checklist document.
 
 ## Platforms
 
@@ -72,8 +73,9 @@ cargo doc --workspace --no-deps --open
 
 Round-trip tests against a real Calibre installation are skipped by default. Among other things
 they compare adding books by file name pattern with `calibredb add`, and bulk edits with the
-same edits made through Calibre's own database calls (run by `calibre-debug`, found next to
-`calibredb`). To run them, point `LOREFORGE_CALIBREDB` at `calibredb`:
+same edits made through Calibre's own database calls, and search and replace with the same
+searches run through the code of Calibre's bulk metadata editor (both run by `calibre-debug`,
+found next to `calibredb`). To run them, point `LOREFORGE_CALIBREDB` at `calibredb`:
 
 ```sh
 LOREFORGE_CALIBREDB="C:/Program Files/Calibre2/calibredb.exe" \

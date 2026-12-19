@@ -24,7 +24,9 @@ aho-corasick = "1"
 blake3 = { version = "1.8", features = ["mmap", "rayon"] }
 deunicode = "1"
 dirs = "7"
-isolang = "2"
+indexmap = "2"
+fancy-regex = "0.21"
+isolang = { version = "2", features = ["lowercase_names"] }
 jiff = "1"
 notify = "9"
 rayon = "1"

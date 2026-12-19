@@ -27,6 +27,7 @@ mod prefs;
 mod pyjson;
 mod read;
 mod relocate;
+mod search_replace;
 mod sidecar;
 mod write;
 
@@ -47,6 +48,9 @@ pub use self::bulk::{BulkEdit, CaseChange, FieldChange, SeriesChange, SeriesNumb
 pub use self::cover::COVER_FILE;
 pub use self::custom::{CustomColumn, CustomDatatype};
 use self::files::{LibraryFiles, OsFiles};
+pub use self::search_replace::{
+    SearchField, SearchReplace, SearchReplaceBuilder, SearchReplaceError, WriteMode,
+};
 pub use self::sidecar::SIDECAR_FILE;
 use self::sidecar::Sidecar;
 use crate::library::ids::BookId;
@@ -137,6 +141,9 @@ pub enum LibraryError {
     /// The underlying database reported an error.
     #[error("library database error")]
     Database(#[from] rusqlite::Error),
+    /// A bulk edit's search and replace failed for a book.
+    #[error("search and replace failed")]
+    SearchReplace(#[from] SearchReplaceError),
 }
 
 /// An open Calibre library.

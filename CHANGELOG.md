@@ -232,6 +232,17 @@ All notable changes to LoreForge are recorded here. The format follows
   database calls, including the `metadata.opf` backups and a clean `check_library`.
   Tagging 1,000 books and untagging them again takes about 1 s, most of it writing their
   backups.
+- Search and replace in bulk edits: `BulkEdit::search_replace` takes a `SearchReplace`, built
+  with `SearchReplace::characters` or `SearchReplace::regex`, as in Calibre's "Search & replace"
+  tab. It searches the title, title sort, authors, author sort, tags, series, publisher,
+  description, languages, one identifier or all identifiers (values of tags, authors and
+  languages one at a time), with or without matching case, replaces with Python's `\1` and
+  `\g<name>` syntax, and can change the case of what it puts in. A regular expression search
+  can write its result to another field (including one identifier or the rating), replacing it
+  or added before or after it, split into values or kept whole. It runs after the edit's other
+  changes, in the same transaction. Checked against the same searches run through Calibre's
+  own bulk editor code. Searching 1,000 books (twice) takes about 1.2 s, most of it writing
+  their backups.
 - Adding books reads each file's own metadata and cover, as Calibre does:
   `loreforge_formats::import::read_book` combines a book's file name with the metadata of each
   of its formats, in Calibre's order of format priority (an EPUB beats a PDF, which beats an
@@ -257,6 +268,14 @@ All notable changes to LoreForge are recorded here. The format follows
   names with; `import::guess_from_file_name` is replaced by `FileNamePattern::read`.
   `AutoAddOptions` holds the pattern too, so `CalibreLibrary::auto_add` takes the options by
   reference.
+- `Book::identifiers` is an `IndexMap` in the library's order, so `metadata.opf` backups list
+  identifiers in the order Calibre writes them; changing an identifier keeps its place.
+- Languages given to `set_languages`, bulk edits and added books are read as Calibre reads
+  them: two-letter codes and English names such as "German" become ISO 639-3 codes, and
+  unknown languages are dropped. `language_code` moved from `loreforge_formats::values` to
+  `loreforge_core::text` (it is still re-exported there).
+- Giving a book a tag, series, publisher or author that differs from an existing one only in
+  letter case renames it for every book, as Calibre does, and marks those books changed.
 - `NewBook` holds every field a book file can give: title and author sorts, tags, languages,
   rating, identifiers (in place of `isbn`) and a JPEG cover. It derives `Default`, so a book can
   be built with `..NewBook::default()`.
@@ -267,6 +286,10 @@ All notable changes to LoreForge are recorded here. The format follows
 
 ### Fixed
 
+- Author sorts skip bracketed text (`[...]`, `{...}` and nested brackets as well as
+  parentheses) and keep names with fewer than two words outside brackets as they are, as
+  Calibre does.
+- `&` in an author name is stored as `;`, as Calibre stores it, because `&` separates authors.
 - A change of title that only changes letter case now updates the title sort. Calibre's
   trigger compares titles ignoring case, so LoreForge now sets the sort itself, as Calibre
   does.

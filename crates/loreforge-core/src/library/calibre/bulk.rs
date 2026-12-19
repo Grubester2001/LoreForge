@@ -3,17 +3,19 @@
 //! A [`BulkEdit`] lists the changes; [`CalibreLibrary::bulk_edit`] applies them to every chosen
 //! book in one transaction, in the dialog's order: title and authors (swapped or re-cased),
 //! authors, rating, publisher, series and numbering, publication date, description, languages,
-//! then tags. Books whose title or first author changed are renamed on disk the way a single
-//! change renames them, and every changed book's `metadata.opf` backup is rewritten.
+//! tags, and last a search and replace (see [`SearchReplace`]), which sees the other changes.
+//! Books whose title or first author changed are renamed on disk the way a single change
+//! renames them, and every changed book's `metadata.opf` backup is rewritten.
 
 use jiff::Timestamp;
-use rusqlite::{OptionalExtension, Transaction};
+use rusqlite::{OptionalExtension, Transaction, TransactionBehavior};
 
 use super::relocate::{MoveLog, relocate_book};
+use super::search_replace::{NewValue, SearchReplace};
 use super::write::{
-    PUBLISHERS, SERIES, TAGS, link_authors, mark_dirty, non_blank, replace_links, unique_names,
-    write_comments, write_languages, write_published, write_rating, write_series_index,
-    write_title,
+    PUBLISHERS, SERIES, SortColumn, TAGS, UNKNOWN, link_authors, mark_dirty, non_blank,
+    replace_links, unique_names, write_comments, write_identifier, write_languages,
+    write_published, write_rating, write_series_index, write_sort, write_title,
 };
 use super::{CalibreLibrary, LibraryError};
 use crate::library::ids::BookId;
@@ -139,6 +141,7 @@ pub struct BulkEdit {
     remove_all_tags: bool,
     add_tags: Vec<String>,
     remove_tags: Vec<String>,
+    search_replace: Option<SearchReplace>,
 }
 
 impl BulkEdit {
@@ -234,6 +237,14 @@ impl BulkEdit {
         self
     }
 
+    /// After the other changes, search and replace in every book, as Calibre's "Search &
+    /// replace" tab does.
+    #[must_use]
+    pub fn search_replace(mut self, search: SearchReplace) -> Self {
+        self.search_replace = Some(search);
+        self
+    }
+
     /// Whether the edit changes nothing.
     #[must_use]
     pub fn is_empty(&self) -> bool {
@@ -306,9 +317,11 @@ impl CalibreLibrary {
     /// # Errors
     ///
     /// Returns [`LibraryError::ReadOnly`], [`LibraryError::BookNotFound`] for the first book
-    /// that does not exist, [`LibraryError::PathConflict`] or [`LibraryError::Io`] if a renamed
-    /// book's folder cannot be moved, or [`LibraryError::Database`]. On any error nothing is
-    /// changed: the transaction rolls back and folders already renamed are moved back.
+    /// that does not exist, [`LibraryError::SearchReplace`] if the search and replace fails for
+    /// a book (a result that is not a rating, or a regular expression that gives up),
+    /// [`LibraryError::PathConflict`] or [`LibraryError::Io`] if a renamed book's folder cannot
+    /// be moved, or [`LibraryError::Database`]. On any error nothing is changed: the
+    /// transaction rolls back and folders already renamed are moved back.
     ///
     /// # Examples
     ///
@@ -331,15 +344,26 @@ impl CalibreLibrary {
             .iter()
             .map(|&book| edit.reads_books().then(|| self.book(book)).transpose())
             .collect::<Result<_, _>>()?;
-        let transaction = self.conn.transaction()?;
+        // An unchecked transaction borrows the connection shared rather than exclusively, so the
+        // search and replace can load books (which reads in a nested savepoint) while it is
+        // open. Nothing else uses the connection meanwhile: `bulk_edit` holds `&mut self`.
+        let transaction = Transaction::new_unchecked(&self.conn, TransactionBehavior::Deferred)?;
         let mut moves: Vec<MoveLog> = Vec::new();
-        let applied = apply_all(&transaction, edit, books, &current, |book| {
-            moves.push(relocate_book(
-                &transaction,
-                self.files.as_ref(),
-                &self.root,
-                book,
-            )?);
+        let applied = apply_all(&transaction, edit, books, &current).and_then(|mut renamed| {
+            if let Some(search) = &edit.search_replace {
+                for (&book, renamed) in books.iter().zip(&mut renamed) {
+                    let value = search.new_value(&self.book(book)?)?;
+                    *renamed |= write_new_value(&transaction, book, &value)?;
+                }
+            }
+            for (&book, _) in books.iter().zip(renamed).filter(|(_, renamed)| *renamed) {
+                moves.push(relocate_book(
+                    &transaction,
+                    self.files.as_ref(),
+                    &self.root,
+                    book,
+                )?);
+            }
             Ok(())
         });
         match applied.and_then(|()| Ok(transaction.commit()?)) {
@@ -359,15 +383,18 @@ impl CalibreLibrary {
     }
 }
 
-/// Apply `edit` to each of `books` (with its `current` state) inside `transaction`, calling
-/// `relocate` for each book whose title or authors changed.
+/// Apply `edit` (all but its search and replace) to each of `books` (with its `current` state)
+/// inside `transaction`.
+///
+/// # Returns
+///
+/// For each book, whether its title or authors changed, so that it must be renamed.
 fn apply_all(
     transaction: &Transaction<'_>,
     edit: &BulkEdit,
     books: &[BookId],
     current: &[Option<Book>],
-    mut relocate: impl FnMut(BookId) -> Result<(), LibraryError>,
-) -> Result<(), LibraryError> {
+) -> Result<Vec<bool>, LibraryError> {
     for &book in books {
         transaction
             .prepare_cached("SELECT 1 FROM books WHERE id = ?1")?
@@ -376,18 +403,14 @@ fn apply_all(
             .ok_or(LibraryError::BookNotFound(book))?;
     }
     let mut numbers = SeriesNumbers::new(transaction, &edit.series)?;
+    let mut renamed = Vec::with_capacity(books.len());
     for (&book, current) in books.iter().zip(current) {
         let (title, authors) = edit.names(current.as_ref());
         if let Some(title) = &title {
             write_title(transaction, book, title)?;
         }
         if let Some(authors) = &authors {
-            let names: Vec<&str> = authors.iter().map(String::as_str).collect();
-            let mut names = unique_names(&names);
-            if names.is_empty() {
-                names.push(super::write::UNKNOWN);
-            }
-            link_authors(transaction, book, &names)?;
+            write_authors(transaction, book, authors)?;
         }
         match edit.rating {
             FieldChange::Keep => {}
@@ -438,11 +461,72 @@ fn apply_all(
             replace_links(transaction, book, TAGS, &edit.tags(tags))?;
         }
         mark_dirty(transaction, book)?;
-        if title.is_some() || authors.is_some() {
-            relocate(book)?;
-        }
+        renamed.push(title.is_some() || authors.is_some());
     }
+    Ok(renamed)
+}
+
+/// Link `book` to `authors` (trimmed, repeats dropped), or to "Unknown" when none are left.
+fn write_authors(
+    transaction: &Transaction<'_>,
+    book: BookId,
+    authors: &[String],
+) -> Result<(), LibraryError> {
+    let names: Vec<&str> = authors.iter().map(String::as_str).collect();
+    let mut names = unique_names(&names);
+    if names.is_empty() {
+        names.push(UNKNOWN);
+    }
+    link_authors(transaction, book, &names)?;
     Ok(())
+}
+
+/// Write a search and replace result to `book`, as Calibre stores the same value.
+///
+/// # Returns
+///
+/// Whether the title or authors changed, so that the book must be renamed.
+fn write_new_value(
+    transaction: &Transaction<'_>,
+    book: BookId,
+    value: &NewValue<'_>,
+) -> Result<bool, LibraryError> {
+    let names = |values: &[String]| -> Vec<String> {
+        let borrowed: Vec<&str> = values.iter().map(String::as_str).collect();
+        unique_names(&borrowed)
+            .into_iter()
+            .map(str::to_owned)
+            .collect()
+    };
+    match value {
+        NewValue::Title(title) => {
+            write_title(transaction, book, title)?;
+            return Ok(true);
+        }
+        NewValue::Authors(authors) => {
+            write_authors(transaction, book, authors)?;
+            return Ok(true);
+        }
+        NewValue::TitleSort(sort) => write_sort(transaction, book, SortColumn::Title, sort)?,
+        NewValue::AuthorSort(sort) => write_sort(transaction, book, SortColumn::Authors, sort)?,
+        NewValue::Tags(tags) => replace_links(transaction, book, TAGS, &names(tags))?,
+        NewValue::Series(name) => {
+            replace_links(transaction, book, SERIES, non_blank(Some(name)).as_slice())?;
+        }
+        NewValue::Publisher(name) => {
+            replace_links(
+                transaction,
+                book,
+                PUBLISHERS,
+                non_blank(Some(name)).as_slice(),
+            )?;
+        }
+        NewValue::Comments(text) => write_comments(transaction, book, Some(text))?,
+        NewValue::Languages(codes) => write_languages(transaction, book, codes)?,
+        NewValue::Identifier { kind, value } => write_identifier(transaction, book, kind, value)?,
+        NewValue::Rating(rating) => write_rating(transaction, book, *rating)?,
+    }
+    Ok(false)
 }
 
 /// The series numbers to give the books of a bulk edit, one by one in order.
@@ -516,10 +600,12 @@ mod tests {
     use std::sync::{Arc, PoisonError};
 
     use super::*;
-    use crate::library::calibre::Duplicates;
     use crate::library::calibre::add::AddOutcome;
     use crate::library::calibre::files::LibraryFiles;
     use crate::library::calibre::test_support::{MemoryFiles, empty_library_with_files};
+    use crate::library::calibre::{
+        Duplicates, SearchField, SearchReplace, SearchReplaceError, WriteMode,
+    };
     use crate::library::import::NewBook;
 
     /// A library holding one book per `(title, authors)`, added in order (ids 1, 2, ...).
@@ -577,6 +663,63 @@ mod tests {
         let second = library.book(ids[1])?;
         assert_eq!(second.title, "X and Y & Z");
         assert_eq!(author_names(&second), ["A", "B"]);
+        Ok(())
+    }
+
+    #[test]
+    fn search_and_replace_sees_other_changes_and_renames() -> Result<(), LibraryError> {
+        let (mut library, files, ids) =
+            library_with(&[("Dune (Saga 2)", &["Frank Herbert"]), ("Plain", &["X"])]);
+        let search = SearchReplace::regex(SearchField::Title, r"^(.*) \((\w+) \d+\)$", r"\1")
+            .build()
+            .expect("valid search");
+        let to_series = SearchReplace::regex(SearchField::Tags, "^new$", "Moved")
+            .destination(SearchField::Series, WriteMode::Replace)
+            .build()
+            .expect("valid search");
+
+        library.bulk_edit(&ids, &BulkEdit::new().search_replace(search))?;
+        library.bulk_edit(
+            &ids,
+            &BulkEdit::new().add_tags(["new"]).search_replace(to_series),
+        )?;
+
+        let first = library.book(ids[0])?;
+        assert_eq!(first.title, "Dune");
+        assert_eq!(first.path, "Frank Herbert/Dune (1)");
+        assert!(files.exists(Path::new(
+            "library/Frank Herbert/Dune (1)/Dune - Frank Herbert.epub"
+        )));
+        assert_eq!(library.book(ids[1])?.title, "Plain");
+        // The tag added by the same edit was searched.
+        assert!(library.books()?.iter().all(|book| {
+            book.series
+                .as_ref()
+                .is_some_and(|series| series.name == "Moved")
+        }));
+        Ok(())
+    }
+
+    #[test]
+    fn a_failed_search_and_replace_changes_nothing() -> Result<(), LibraryError> {
+        let (mut library, _files, ids) = library_with(&[("Dune", &["Frank Herbert"])]);
+        let rating = SearchReplace::regex(SearchField::Title, ".+", "eleven")
+            .destination(SearchField::Rating, WriteMode::Replace)
+            .build()
+            .expect("valid search");
+
+        let result = library.bulk_edit(
+            &ids,
+            &BulkEdit::new().add_tags(["x"]).search_replace(rating),
+        );
+
+        assert!(matches!(
+            result,
+            Err(LibraryError::SearchReplace(
+                SearchReplaceError::InvalidRating { .. }
+            ))
+        ));
+        assert_eq!(library.book(ids[0])?.tags, Vec::<String>::new());
         Ok(())
     }
 

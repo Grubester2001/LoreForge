@@ -304,6 +304,8 @@ fn link_maps_json(links: &LinkMaps) -> String {
 mod tests {
     use std::collections::BTreeMap;
 
+    use indexmap::IndexMap;
+
     use super::*;
     use crate::library::ids::{AuthorId, BookId, SeriesId};
     use crate::library::model::{Author, Rating, SeriesEntry};
@@ -342,7 +344,7 @@ mod tests {
             publisher: Some("Ace".to_owned()),
             rating: Rating::from_half_stars(10),
             languages: vec!["eng".to_owned(), "fra".to_owned()],
-            identifiers: BTreeMap::from([
+            identifiers: IndexMap::from([
                 ("goodreads".to_owned(), "123".to_owned()),
                 ("isbn".to_owned(), "9780441013593".to_owned()),
             ]),
@@ -375,7 +377,7 @@ mod tests {
             publisher: None,
             rating: None,
             languages: Vec::new(),
-            identifiers: BTreeMap::new(),
+            identifiers: IndexMap::new(),
             comments: None,
             files: Vec::new(),
             path: "Nobody/Plain (2)".to_owned(),

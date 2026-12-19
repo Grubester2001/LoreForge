@@ -3,6 +3,8 @@
 
 use std::collections::BTreeMap;
 
+use indexmap::IndexMap;
+
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 
@@ -37,7 +39,7 @@ fn book(id: i64, title: &str, authors: &[&str], tags: &[&str]) -> Book {
         publisher: None,
         rating: None,
         languages: Vec::new(),
-        identifiers: BTreeMap::new(),
+        identifiers: IndexMap::new(),
         comments: None,
         files: vec![BookFile {
             format: "TXT".to_owned(),

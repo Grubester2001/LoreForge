@@ -6,7 +6,8 @@
 //! loading every book (roadmap budget: under 2 seconds), and loading a single book, which every
 //! edit does to write the book's `metadata.opf` backup, the duplicate check that runs before
 //! adding books, searching every book (by words, fields, a regex and a user category), tagging
-//! 1,000 books in one bulk edit, and reading metadata from 1,000 file names.
+//! 1,000 books in one bulk edit, a bulk search and replace in 1,000 books and in 1,000 titles,
+//! and reading metadata from 1,000 file names.
 //!
 //! Run with `cargo bench -p loreforge-core --bench library`.
 
@@ -16,7 +17,8 @@ use std::time::Duration;
 
 use criterion::{Criterion, criterion_group, criterion_main};
 use loreforge_core::library::calibre::{
-    AddOutcome, BulkEdit, CalibreLibrary, DATABASE_FILE, Duplicates, OpenMode,
+    AddOutcome, BulkEdit, CalibreLibrary, DATABASE_FILE, Duplicates, OpenMode, SearchField,
+    SearchReplace,
 };
 use loreforge_core::library::ids::BookId;
 use loreforge_core::library::import::{FileNamePattern, NewBook};
@@ -269,6 +271,28 @@ fn bench_bulk_edit_and_file_names(
         b.iter(|| {
             writable.bulk_edit(&chosen, &tag).expect("tag books");
             writable.bulk_edit(&chosen, &untag).expect("untag books");
+        });
+    });
+    // Search and replace in the same books: add " Press" to each publisher, then take it off.
+    let add_press = SearchReplace::regex(SearchField::Publisher, "^(.+)$", r"\1 Press")
+        .build()
+        .expect("valid search");
+    let remove_press = SearchReplace::characters(SearchField::Publisher, " Press", "")
+        .build()
+        .expect("valid search");
+    let add = BulkEdit::new().search_replace(add_press.clone());
+    let remove = BulkEdit::new().search_replace(remove_press);
+    group.bench_function("bulk_search_and_replace_1000_books", |b| {
+        b.iter(|| {
+            writable.bulk_edit(&chosen, &add).expect("add suffix");
+            writable.bulk_edit(&chosen, &remove).expect("remove suffix");
+        });
+    });
+    group.bench_function("search_and_replace_1000_titles", |b| {
+        b.iter(|| {
+            for book in &books[..1000] {
+                black_box(add_press.replace(&book.title).expect("replaces"));
+            }
         });
     });
     let pattern = FileNamePattern::new(
