@@ -112,6 +112,15 @@ All notable changes to LoreForge are recorded here. The format follows
   metadata is read on every core, and books already in the library are skipped. The job uses
   its own connection to the library, so the window stays responsive, and the new books appear
   in the list and tag browser when it finishes.
+- Preferences are kept between runs in `preferences.json` in the per-user configuration folder
+  (`%APPDATA%\LoreForge` on Windows, `~/.config/LoreForge` on Linux): the theme, zoom, table or
+  grid view, and the library last open, which opens again at start unless another is named on
+  the command line. A missing or damaged file falls back to the defaults.
+- Keyboard shortcuts, after Calibre's where it has one: A adds books, E edits the selected
+  book's metadata, Up and Down move the selection (scrolling it into view), Ctrl+F goes to the
+  search field, Ctrl+O opens a library, Ctrl+G switches between table and grid, and Ctrl+J opens
+  the jobs panel. Single-key shortcuts are ignored while typing in a text box; menus show the
+  shortcuts beside their items.
 - `CalibreLibrary::edit_book` saves a `BookEdit` of any of a book's standard fields in one
   transaction, renaming its folder and rewriting its backup once.
 - `loreforge_core::library::listing::Listing`: the sorted, filtered book list behind the table,

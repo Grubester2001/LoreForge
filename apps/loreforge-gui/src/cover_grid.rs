@@ -18,6 +18,15 @@ const COVER_HEIGHT: f32 = 180.0;
 /// Most lines of the title written on a book without a cover.
 const PLACEHOLDER_LINES: usize = 6;
 
+/// Which book is selected and where to scroll.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Focus {
+    /// The selected book's position in the library's books.
+    pub selected: Option<usize>,
+    /// The index in the listed rows to bring into view this frame.
+    pub scroll_to: Option<usize>,
+}
+
 /// Draw the listed books as a grid of covers.
 ///
 /// # Arguments
@@ -27,7 +36,7 @@ const PLACEHOLDER_LINES: usize = 6;
 /// * `rows` - Positions in `loaded.books` of the books to show, in order.
 /// * `covers` - The library's cover thumbnails; [`CoverCache::begin_frame`] must have been
 ///   called this frame.
-/// * `selected` - The selected book's position in `loaded.books`, drawn outlined.
+/// * `focus` - The selected book, drawn outlined, and the row to scroll to, if any.
 ///
 /// # Returns
 ///
@@ -37,7 +46,7 @@ pub fn show(
     loaded: &LoadedLibrary,
     rows: &[usize],
     covers: &mut CoverCache,
-    selected: Option<usize>,
+    focus: Focus,
 ) -> Option<usize> {
     let spacing = ui.spacing().item_spacing;
     let title_height = ui.text_style_height(&TextStyle::Body);
@@ -49,27 +58,28 @@ pub fn show(
         .floor()
         .max(1.0) as usize;
     let mut clicked = None;
-    ScrollArea::vertical().auto_shrink(false).show_rows(
-        ui,
-        cell.y,
-        rows.len().div_ceil(per_row),
-        |ui, visible| {
-            // `chunks` splits the rows into slices of `per_row`, like a grouper recipe in
-            // Python; `skip` and `take` keep the rows in view.
-            for line in rows.chunks(per_row).skip(visible.start).take(visible.len()) {
-                ui.horizontal(|ui| {
-                    for &row in line {
-                        let book = &loaded.books[row];
-                        let cover =
-                            covers.cover(book.id, || loaded.library.cover_path(book), ui.ctx());
-                        if book_cell(ui, book, cover, selected == Some(row), cell) {
-                            clicked = Some(row);
-                        }
+    let mut scroll = ScrollArea::vertical().auto_shrink(false);
+    if let Some(index) = focus.scroll_to {
+        // Line `index / per_row` at the top; each line is a cell plus the spacing below it.
+        #[allow(clippy::cast_precision_loss)]
+        let line = (index / per_row) as f32;
+        scroll = scroll.vertical_scroll_offset(line * (cell.y + spacing.y));
+    }
+    scroll.show_rows(ui, cell.y, rows.len().div_ceil(per_row), |ui, visible| {
+        // `chunks` splits the rows into slices of `per_row`, like a grouper recipe in
+        // Python; `skip` and `take` keep the rows in view.
+        for line in rows.chunks(per_row).skip(visible.start).take(visible.len()) {
+            ui.horizontal(|ui| {
+                for &row in line {
+                    let book = &loaded.books[row];
+                    let cover = covers.cover(book.id, || loaded.library.cover_path(book), ui.ctx());
+                    if book_cell(ui, book, cover, focus.selected == Some(row), cell) {
+                        clicked = Some(row);
                     }
-                });
-            }
-        },
-    );
+                }
+            });
+        }
+    });
     clicked
 }
 

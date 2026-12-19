@@ -17,6 +17,8 @@ mod display;
 mod edit_dialog;
 mod jobs;
 mod library;
+mod preferences;
+mod shortcuts;
 mod tag_browser;
 mod theme;
 
@@ -28,6 +30,7 @@ use eframe::egui::ViewportBuilder;
 use tracing::level_filters::LevelFilter;
 
 use crate::app::LoreForgeApp;
+use crate::preferences::Preferences;
 
 /// Window icon, compiled into the executable so no asset files need to ship with it.
 const APP_ICON_PNG: &[u8] = include_bytes!("../../../assets/icons/loreforge-256.png");
@@ -53,9 +56,12 @@ fn main() -> Result<()> {
         "LoreForge",
         options,
         Box::new(|creation_context| {
-            let mut app = LoreForgeApp::default();
-            if let Some(root) = std::env::args_os().nth(1).map(PathBuf::from) {
-                app.open_library(root, &creation_context.egui_ctx);
+            let ctx = &creation_context.egui_ctx;
+            let mut app = LoreForgeApp::with_preferences(Preferences::default_path(), ctx);
+            // A library named on the command line wins over the one open last time.
+            match std::env::args_os().nth(1).map(PathBuf::from) {
+                Some(root) => app.open_library(root, ctx),
+                None => app.open_last_library(ctx),
             }
             Ok(Box::new(app))
         }),

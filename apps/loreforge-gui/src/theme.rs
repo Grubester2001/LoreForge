@@ -26,7 +26,8 @@ const GRAY: Palette = Palette {
 };
 
 /// A user-selectable colour theme. Dark is the default.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+// `Serialize`/`Deserialize` let the theme be saved in the preferences file by name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum Theme {
     /// egui's standard dark theme.
     #[default]

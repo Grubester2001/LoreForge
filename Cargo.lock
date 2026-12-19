@@ -2805,6 +2805,7 @@ name = "loreforge-gui"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "dirs",
  "dotenvy",
  "eframe",
  "egui_extras",
@@ -2816,6 +2817,8 @@ dependencies = [
  "rayon",
  "rfd",
  "rusqlite",
+ "serde",
+ "serde_json",
  "tempfile",
  "tracing",
  "winresource",

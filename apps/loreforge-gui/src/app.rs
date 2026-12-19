@@ -9,12 +9,14 @@ use loreforge_core::library::categories::categories;
 use loreforge_core::library::ids::BookId;
 
 use crate::add_books::{AddedBooks, add_books};
-use crate::book_list::BookList;
+use crate::book_list::{BookList, View};
 use crate::covers::CoverCache;
 use crate::details;
 use crate::edit_dialog::{Decision, EditDialog};
 use crate::jobs::Jobs;
 use crate::library::{LibraryState, describe};
+use crate::preferences::Preferences;
+use crate::shortcuts::{self, Action};
 use crate::tag_browser::TagBrowser;
 use crate::theme::Theme;
 
@@ -41,6 +43,10 @@ pub struct LoreForgeApp {
     edit_dialog: Option<EditDialog>,
     /// Background jobs, and the panel listing them.
     jobs: Jobs<JobOutput>,
+    /// Where preferences are kept, if anywhere (tests keep none).
+    preferences_path: Option<PathBuf>,
+    /// The preferences as last saved.
+    saved: Preferences,
 }
 
 /// What a finished job hands back to the window.
@@ -51,6 +57,44 @@ enum JobOutput {
 }
 
 impl LoreForgeApp {
+    /// A window set up from the preferences at `path` (defaults if there are none), saving
+    /// changes back there.
+    ///
+    /// # Arguments
+    ///
+    /// * `path` - The preferences file, or `None` to keep no preferences.
+    /// * `ctx` - The window's egui context, given the saved zoom.
+    #[must_use]
+    pub fn with_preferences(path: Option<PathBuf>, ctx: &egui::Context) -> Self {
+        let saved = path
+            .as_deref()
+            .map_or_else(Preferences::default, Preferences::load);
+        ctx.set_zoom_factor(saved.zoom.clamp(MIN_ZOOM, MAX_ZOOM));
+        let mut app = Self {
+            theme: saved.theme,
+            preferences_path: path,
+            ..Self::default()
+        };
+        app.book_list.set_view(if saved.cover_grid {
+            View::Grid
+        } else {
+            View::Table
+        });
+        app.saved = saved;
+        app
+    }
+
+    /// Open the library that was open when the window last closed, if there was one.
+    ///
+    /// # Arguments
+    ///
+    /// * `ctx` - The window's egui context, redrawn once the library is ready.
+    pub fn open_last_library(&mut self, ctx: &egui::Context) {
+        if let Some(root) = self.saved.last_library.clone() {
+            self.open_library(root, ctx);
+        }
+    }
+
     /// Start opening the Calibre library at `root` in the background, closing any open one.
     ///
     /// # Arguments
@@ -80,7 +124,9 @@ impl LoreForgeApp {
         if self.library.poll()
             && let LibraryState::Open(loaded) = &self.library
         {
+            let view = self.book_list.view();
             self.book_list = BookList::new(&loaded.books);
+            self.book_list.set_view(view);
             self.tag_browser = TagBrowser::new(&loaded.categories);
             self.covers = CoverCache::default();
             self.edit_dialog = None;
@@ -89,18 +135,25 @@ impl LoreForgeApp {
         for (_, output) in self.jobs.poll() {
             self.apply(output);
         }
+        // The editor is modal: the keys belong to it while it is open.
+        if self.edit_dialog.is_none() {
+            for action in shortcuts::pressed(&ctx) {
+                self.act(action, &ctx);
+            }
+        }
 
         Panel::top("menu_bar").show(ui, |ui| {
             MenuBar::new().ui(ui, |ui| {
                 ui.menu_button("File", |ui| {
-                    if ui.button("Open Library…").clicked() {
+                    let open_library = egui::Button::new("Open Library…")
+                        .shortcut_text(shortcuts::label(&ctx, Action::OpenLibrary));
+                    if ui.add(open_library).clicked() {
                         self.choose_library(&ctx);
                     }
                     let open = matches!(self.library, LibraryState::Open(_));
-                    if ui
-                        .add_enabled(open, egui::Button::new("Add Books…"))
-                        .clicked()
-                    {
+                    let add = egui::Button::new("Add Books…")
+                        .shortcut_text(shortcuts::label(&ctx, Action::AddBooks));
+                    if ui.add_enabled(open, add).clicked() {
                         self.choose_books(&ctx);
                     }
                 });
@@ -149,6 +202,78 @@ impl LoreForgeApp {
         CentralPanel::default().show(ui, |ui| self.library_view(ui));
         self.edit_dialog_frame(&ctx);
         self.jobs.show_panel(&ctx);
+        // The zoom is saved too when the window is about to close.
+        let closing = ctx.input(|input| input.viewport().close_requested());
+        self.save_preferences_if_changed(&ctx, closing);
+    }
+
+    /// Do what a shortcut asks.
+    fn act(&mut self, action: Action, ctx: &egui::Context) {
+        match action {
+            Action::OpenLibrary => self.choose_library(ctx),
+            Action::AddBooks => {
+                if matches!(self.library, LibraryState::Open(_)) {
+                    self.choose_books(ctx);
+                }
+            }
+            Action::EditMetadata => self.edit_selected(),
+            Action::FocusSearch => self.book_list.focus_search(),
+            Action::ToggleView => self.book_list.set_view(match self.book_list.view() {
+                View::Table => View::Grid,
+                View::Grid => View::Table,
+            }),
+            Action::ToggleJobs => self.jobs.toggle_panel(),
+            Action::SelectPrevious => self.book_list.select_relative(-1),
+            Action::SelectNext => self.book_list.select_relative(1),
+        }
+    }
+
+    /// Open the metadata editor for the selected book, if one is selected.
+    fn edit_selected(&mut self) {
+        let LibraryState::Open(loaded) = &self.library else {
+            return;
+        };
+        if let Some((position, book)) = self.book_list.selected_book(&loaded.books) {
+            self.edit_dialog = Some(EditDialog::new(book, position, self.book_list.time_zone()));
+        }
+    }
+
+    /// The preferences as the window now stands.
+    fn preferences(&self, ctx: &egui::Context) -> Preferences {
+        let last_library = match &self.library {
+            LibraryState::Open(loaded) => Some(loaded.library.root().to_owned()),
+            LibraryState::Loading { root, .. } => Some(root.clone()),
+            LibraryState::Closed | LibraryState::Failed { .. } => self.saved.last_library.clone(),
+        };
+        Preferences {
+            theme: self.theme,
+            zoom: ctx.zoom_factor(),
+            last_library,
+            cover_grid: self.book_list.view() == View::Grid,
+        }
+    }
+
+    /// Save the preferences if they changed. The zoom changes with every step of the scroll
+    /// wheel, so on its own it is saved only when `with_zoom` is set (as the window closes).
+    fn save_preferences_if_changed(&mut self, ctx: &egui::Context, with_zoom: bool) {
+        let Some(path) = &self.preferences_path else {
+            return;
+        };
+        let mut current = self.preferences(ctx);
+        if !with_zoom {
+            current.zoom = self.saved.zoom;
+        }
+        if current == self.saved {
+            return;
+        }
+        match current.save(path) {
+            Ok(()) => self.saved = current,
+            Err(error) => {
+                tracing::warn!(path = %path.display(), %error, "preferences not saved");
+                // Remember them anyway, so a failing disk is not retried every frame.
+                self.saved = current;
+            }
+        }
     }
 
     /// Start a job adding the books made of `files` to the open library.
@@ -505,6 +630,76 @@ mod tests {
         harness.get_by_label("Jobs: 0").click();
         harness.run();
         harness.get_by_label("Added 1 book");
+    }
+
+    #[test]
+    fn preferences_are_saved_and_restored() {
+        let folder = crate::library::tests::library_with(&["Dune"]);
+        let settings = tempfile::tempdir().expect("temp dir");
+        let path = settings.path().join("preferences.json");
+        let app = LoreForgeApp::with_preferences(Some(path.clone()), &egui::Context::default());
+        let mut harness = Harness::new_ui_state(|ui, app| app.show(ui), app);
+        harness.run();
+        open_and_wait(&mut harness, folder.path());
+
+        harness.get_by_label("View").click();
+        harness.run();
+        harness.get_by_label("Dark Blue").click();
+        harness.run();
+
+        let saved = Preferences::load(&path);
+        assert_eq!(saved.theme, Theme::DarkBlue);
+        assert_eq!(saved.last_library.as_deref(), Some(folder.path()));
+
+        let ctx = egui::Context::default();
+        let mut restarted = LoreForgeApp::with_preferences(Some(path), &ctx);
+        restarted.open_last_library(&ctx);
+        assert_eq!(restarted.theme, Theme::DarkBlue);
+        assert!(matches!(restarted.library, LibraryState::Loading { .. }));
+    }
+
+    #[test]
+    fn shortcuts_select_edit_and_switch_views() {
+        let folder = crate::library::tests::library_with(&["Dune", "Emma"]);
+        let mut harness = harness();
+        open_and_wait(&mut harness, folder.path());
+
+        harness.key_press(egui::Key::ArrowDown);
+        harness.run();
+        let LibraryState::Open(loaded) = &harness.state().library else {
+            panic!("the library is open");
+        };
+        assert!(
+            harness
+                .state()
+                .book_list
+                .selected_book(&loaded.books)
+                .is_some()
+        );
+
+        harness.key_press_modifiers(Modifiers::COMMAND, egui::Key::G);
+        harness.run();
+        assert_eq!(harness.state().book_list.view(), View::Grid);
+
+        harness.key_press(egui::Key::E);
+        harness.run();
+        assert!(harness.state().edit_dialog.is_some(), "E opens the editor");
+    }
+
+    #[test]
+    fn typing_in_the_search_box_does_not_trigger_shortcuts() {
+        let folder = crate::library::tests::library_with(&["Dune"]);
+        let mut harness = harness();
+        open_and_wait(&mut harness, folder.path());
+        harness.key_press(egui::Key::ArrowDown);
+        harness.run();
+
+        harness.key_press_modifiers(Modifiers::COMMAND, egui::Key::F);
+        harness.run();
+        harness.key_press(egui::Key::E);
+        harness.run();
+
+        assert!(harness.state().edit_dialog.is_none());
     }
 
     #[test]

@@ -42,6 +42,10 @@ pub struct BookList {
     time_zone: TimeZone,
     /// Table or grid.
     view: View,
+    /// The index in the listed rows to bring into view on the next frame.
+    scroll_to: Option<usize>,
+    /// Whether to put the cursor in the search field on the next frame.
+    focus_search: bool,
 }
 
 /// An empty list, for while no library is open. (`TimeZone` has no default of its own, so this
@@ -67,7 +71,45 @@ impl BookList {
             selected: None,
             time_zone: TimeZone::system(),
             view: View::default(),
+            scroll_to: None,
+            focus_search: false,
         }
+    }
+
+    /// How the books are shown.
+    #[must_use]
+    pub const fn view(&self) -> View {
+        self.view
+    }
+
+    /// Show the books as a table or a grid.
+    pub fn set_view(&mut self, view: View) {
+        self.view = view;
+    }
+
+    /// Put the cursor in the search field on the next frame.
+    pub fn focus_search(&mut self) {
+        self.focus_search = true;
+    }
+
+    /// Select the listed book `step` rows below the selected one (above for a negative
+    /// step), stopping at the ends, and scroll it into view. Without a selection the first
+    /// listed book is selected.
+    ///
+    /// # Arguments
+    ///
+    /// * `step` - How many rows to move.
+    pub fn select_relative(&mut self, step: isize) {
+        let rows = self.listing.rows();
+        let Some(last) = rows.len().checked_sub(1) else {
+            return;
+        };
+        let index = self
+            .selected
+            .and_then(|selected| rows.iter().position(|&row| row == selected))
+            .map_or(0, |current| current.saturating_add_signed(step).min(last));
+        self.selected = Some(rows[index]);
+        self.scroll_to = Some(index);
     }
 
     /// How many books are listed (those matching the search).
@@ -139,7 +181,11 @@ impl BookList {
             View::Table => self.table(ui, books),
             View::Grid => {
                 let rows = self.listing.rows();
-                if let Some(book) = cover_grid::show(ui, loaded, rows, covers, self.selected) {
+                let focus = cover_grid::Focus {
+                    selected: self.selected,
+                    scroll_to: self.scroll_to.take(),
+                };
+                if let Some(book) = cover_grid::show(ui, loaded, rows, covers, focus) {
                     self.selected = Some(book);
                 }
             }
@@ -165,7 +211,11 @@ impl BookList {
                 .hint_text("e.g. title:dune or tag:fiction")
                 .desired_width(f32::INFINITY);
             // The field fills the row; an error message, if any, gets a row of its own.
-            if ui.add(field).changed() {
+            let response = ui.add(field);
+            if std::mem::take(&mut self.focus_search) {
+                response.request_focus();
+            }
+            if response.changed() {
                 self.apply_search(books);
                 edited = true;
             }
@@ -244,6 +294,9 @@ impl BookList {
             .cell_layout(Layout::left_to_right(Align::Center));
         for column in Column::ALL {
             builder = builder.column(table_column(column));
+        }
+        if let Some(index) = self.scroll_to.take() {
+            builder = builder.scroll_to_row(index, None);
         }
         builder
             .header(row_height * 1.5, |mut header| {

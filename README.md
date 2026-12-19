@@ -21,7 +21,8 @@ inside each file. Bulk edits include Calibre's search and replace, with regular 
 (desktop app) has started: the app opens a Calibre library in the background and lists its books
 in a sortable, searchable table or a grid of covers, both smooth at 100,000 books, beside a tag
 browser of its authors, series, tags and more; the selected book's details show alongside, and
-its metadata can be edited. Books are added as background jobs listed in a jobs panel. The roadmap and checklist live in the shared LoreForge Roadmap & Checklist document.
+its metadata can be edited. Books are added as background jobs listed in a jobs panel. Preferences persist between runs, and the main actions have
+keyboard shortcuts. The roadmap and checklist live in the shared LoreForge Roadmap & Checklist document.
 
 ## Platforms
 
