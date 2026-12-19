@@ -21,6 +21,8 @@ anyhow = "1"
 dotenvy = "0.15"
 eframe = "0.38"
 loreforge-core = { version = "0.1.0", path = "../../crates/loreforge-core" }
+# The system folder picker (on Linux through the desktop portal, so no GTK is needed).
+rfd = "0.18"
 tracing = "0.1"
 
 [build-dependencies]
@@ -28,3 +30,6 @@ winresource = "0.1"
 
 [dev-dependencies]
 egui_kittest = "0.38"
+# The tests build a Calibre library on disk from the core crate's schema fixture.
+rusqlite = { version = "0.44", features = ["bundled"] }
+tempfile = "3"

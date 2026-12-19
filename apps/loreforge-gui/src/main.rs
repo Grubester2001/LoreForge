@@ -1,14 +1,17 @@
 //! LoreForge desktop application.
 //!
-//! Phase 0 opens an empty library window with the app icon, theme selection and zoom.
+//! Opens the Calibre library named on the command line (`loreforge <library folder>`), or one
+//! chosen with File > Open Library, in a window with the app icon, theme selection and zoom.
 
 // In release builds on Windows, use the GUI subsystem so no console window opens alongside the
 // app. `cfg_attr` applies the attribute only when the condition holds.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod library;
 mod theme;
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::{Context as _, Result};
@@ -40,7 +43,13 @@ fn main() -> Result<()> {
     eframe::run_native(
         "LoreForge",
         options,
-        Box::new(|_creation_context| Ok(Box::new(LoreForgeApp::default()))),
+        Box::new(|creation_context| {
+            let mut app = LoreForgeApp::default();
+            if let Some(root) = std::env::args_os().nth(1).map(PathBuf::from) {
+                app.open_library(root, &creation_context.egui_ctx);
+            }
+            Ok(Box::new(app))
+        }),
     )
     .map_err(|error| anyhow::anyhow!("the window could not be opened: {error}"))
 }

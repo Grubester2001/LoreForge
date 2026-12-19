@@ -1,7 +1,10 @@
 //! The top-level LoreForge window.
 
+use std::path::PathBuf;
+
 use eframe::egui::{self, CentralPanel, MenuBar, Panel, Ui};
 
+use crate::library::LibraryState;
 use crate::theme::Theme;
 
 /// Smallest zoom factor reachable with Ctrl + scroll-wheel.
@@ -10,14 +13,27 @@ pub const MIN_ZOOM: f32 = 0.5;
 pub const MAX_ZOOM: f32 = 3.0;
 
 /// State of the main window.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Default)]
 pub struct LoreForgeApp {
     theme: Theme,
     /// Theme last pushed into the egui context; `None` until the first frame.
     applied_theme: Option<Theme>,
+    /// The library shown, if any.
+    library: LibraryState,
 }
 
 impl LoreForgeApp {
+    /// Start opening the Calibre library at `root` in the background, closing any open one.
+    ///
+    /// # Arguments
+    ///
+    /// * `root` - The library's folder, the one holding `metadata.db`.
+    /// * `ctx` - The window's egui context, redrawn once the library is ready.
+    pub fn open_library(&mut self, root: PathBuf, ctx: &egui::Context) {
+        tracing::info!(root = %root.display(), "opening library");
+        self.library = LibraryState::open(root, ctx);
+    }
+
     /// Draw one frame of the window into `ui`.
     ///
     /// Kept separate from [`eframe::App::ui`] so tests can drive it with `egui_kittest`
@@ -33,19 +49,74 @@ impl LoreForgeApp {
             self.applied_theme = Some(self.theme);
         }
         apply_scroll_zoom(&ctx);
+        self.library.poll();
 
         Panel::top("menu_bar").show(ui, |ui| {
             MenuBar::new().ui(ui, |ui| {
+                ui.menu_button("File", |ui| {
+                    if ui.button("Open Library…").clicked() {
+                        self.choose_library(&ctx);
+                    }
+                });
                 ui.menu_button("View", |ui| self.view_menu(ui));
             });
         });
         Panel::bottom("status_bar").show(ui, |ui| {
-            ui.label(format!("Zoom {:.0}%", ctx.zoom_factor() * 100.0));
+            ui.horizontal(|ui| {
+                if let Some(books) = self.library.books() {
+                    ui.label(book_count(books.len()));
+                    ui.separator();
+                }
+                ui.label(format!("Zoom {:.0}%", ctx.zoom_factor() * 100.0));
+            });
         });
-        CentralPanel::default().show(ui, |ui| {
-            ui.heading("LoreForge");
-            ui.label("Your library is empty.");
-        });
+        CentralPanel::default().show(ui, |ui| self.library_view(ui));
+    }
+
+    /// Ask for a library folder with the system's folder picker, and open it.
+    fn choose_library(&mut self, ctx: &egui::Context) {
+        // The picker blocks this frame until it closes, like any modal dialog.
+        if let Some(root) = rfd::FileDialog::new()
+            .set_title("Open a Calibre library")
+            .pick_folder()
+        {
+            self.open_library(root, ctx);
+        }
+    }
+
+    /// The central area: what the library state calls for.
+    fn library_view(&mut self, ui: &mut Ui) {
+        // The match borrows the state, so a click is noted and acted on after it.
+        let mut choose = false;
+        match &self.library {
+            LibraryState::Closed => {
+                ui.heading("LoreForge");
+                ui.label("No library is open.");
+                choose = ui.button("Open Library…").clicked();
+            }
+            LibraryState::Loading { root, .. } => {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(format!("Opening {}…", root.display()));
+                });
+            }
+            LibraryState::Open(loaded) => {
+                ui.heading(library_name(loaded.library.root()));
+                ui.label(book_count(loaded.books.len()));
+            }
+            LibraryState::Failed { root, message } => {
+                ui.heading("The library could not be opened");
+                ui.colored_label(
+                    ui.visuals().error_fg_color,
+                    format!("{}: {message}", root.display()),
+                );
+                choose = ui.button("Open Another Library…").clicked();
+            }
+        }
+        if choose {
+            let ctx = ui.ctx().clone();
+            self.choose_library(&ctx);
+        }
     }
 
     fn view_menu(&mut self, ui: &mut Ui) {
@@ -62,6 +133,24 @@ impl eframe::App for LoreForgeApp {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         self.show(ui);
     }
+}
+
+/// "1 book" or "N books".
+fn book_count(count: usize) -> String {
+    if count == 1 {
+        "1 book".to_owned()
+    } else {
+        format!("{count} books")
+    }
+}
+
+/// The name shown for the library at `root`: its folder's name, or the whole path for a root
+/// folder such as `C:\`.
+fn library_name(root: &std::path::Path) -> String {
+    root.file_name().map_or_else(
+        || root.display().to_string(),
+        |name| name.to_string_lossy().into_owned(),
+    )
 }
 
 /// Apply this frame's Ctrl + scroll-wheel (or trackpad pinch) to the window's zoom factor.
@@ -97,6 +186,59 @@ mod tests {
             modifiers: Modifiers::COMMAND,
         });
         harness.run();
+    }
+
+    /// Open the library at `root` in `harness` and draw frames until it has loaded.
+    fn open_and_wait(harness: &mut Harness<'_, LoreForgeApp>, root: &std::path::Path) {
+        let ctx = harness.ctx.clone();
+        harness.state_mut().open_library(root.to_owned(), &ctx);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while matches!(harness.state().library, LibraryState::Loading { .. })
+            && std::time::Instant::now() < deadline
+        {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            harness.run();
+        }
+        harness.run();
+    }
+
+    #[test]
+    fn starts_without_a_library() {
+        let harness = harness();
+
+        harness.get_by_label("No library is open.");
+        assert!(harness.state().library.books().is_none());
+    }
+
+    #[test]
+    fn an_opened_library_shows_its_name_and_book_count() {
+        let folder = crate::library::tests::library_with(&["Dune", "Emma"]);
+        let mut harness = harness();
+
+        open_and_wait(&mut harness, folder.path());
+
+        let name = library_name(folder.path());
+        harness.get_by_label(&name);
+        // The count shows in the central panel and in the status bar.
+        assert_eq!(harness.get_all_by_label("2 books").count(), 2);
+    }
+
+    #[test]
+    fn a_library_that_cannot_be_opened_is_reported() {
+        let folder = tempfile::tempdir().expect("temp dir");
+        let mut harness = harness();
+
+        open_and_wait(&mut harness, folder.path());
+
+        harness.get_by_label("The library could not be opened");
+        harness.get_by_label("Open Another Library…");
+    }
+
+    #[test]
+    fn book_counts_read_naturally() {
+        assert_eq!(book_count(0), "0 books");
+        assert_eq!(book_count(1), "1 book");
+        assert_eq!(book_count(12_000), "12000 books");
     }
 
     #[test]

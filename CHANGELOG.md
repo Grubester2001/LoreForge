@@ -75,6 +75,10 @@ All notable changes to LoreForge are recorded here. The format follows
   pinned toolchain, and shared lint settings.
 - Desktop window with Dark (default), Light, Dark Blue and Gray themes, and Ctrl + scroll-wheel
   zoom.
+- The desktop app opens a Calibre library, named on the command line (`loreforge <folder>`) or
+  chosen with File > Open Library (the system's folder picker, through `rfd`). The library loads
+  on a background thread while the window keeps drawing; the window then shows the library's
+  name and book count (also in the status bar), or why it could not be opened.
 - App icon embedded in the Windows executable along with version information, set as the
   window icon on every platform, and shipped with a Linux `.desktop` entry.
 - Structured logging through `tracing`, configured by `LOREFORGE_LOG`, with automatic redaction

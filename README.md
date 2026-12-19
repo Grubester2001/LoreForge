@@ -17,9 +17,9 @@ draws covers for books without one, and keeps a folder of cover thumbnails, made
 `loreforge-sources` downloads metadata and covers from Google Books and Open Library, ranking and
 merging the matches the way Calibre does. Books can be edited in bulk, and metadata can be read from
 file names with Calibre-style patterns when books are added, together with the metadata and cover
-inside each file. Bulk edits include Calibre's search and replace, with regular expressions. The
-desktop app does not show a library yet. The roadmap and checklist live in the shared LoreForge
-Roadmap & Checklist document.
+inside each file. Bulk edits include Calibre's search and replace, with regular expressions. Phase 3
+(desktop app) has started: the app opens a Calibre library in the background and shows its book
+count. The roadmap and checklist live in the shared LoreForge Roadmap & Checklist document.
 
 ## Platforms
 
@@ -43,6 +43,7 @@ Then:
 
 ```sh
 cargo run -p loreforge-gui            # debug build of the desktop app
+cargo run -p loreforge-gui -- "C:/Users/me/Calibre Library"  # ...opening a library
 cargo build --release -p loreforge-gui # optimized binary: target/release/loreforge(.exe)
 ```
 
