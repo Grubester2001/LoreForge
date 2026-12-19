@@ -4,20 +4,21 @@ LoreForge is a native e-book and audiobook library manager written in Rust, insp
 [Calibre](https://calibre-ebook.com/). It aims to open existing Calibre libraries, and it treats
 audiobooks as first-class books: same library, same metadata, same devices.
 
-**Status:** Phase 1 (library core) in progress. `loreforge-core` can read Calibre libraries,
-edit every standard metadata field and custom column (keeping book folders and `metadata.opf`
-backups in step the way Calibre does, writing backups in the background), add books with
-duplicate detection, and search with Calibre's search language, including saved searches, virtual libraries and user categories,
-and add books dropped into a watched folder. Phase 2 (metadata) has started: `loreforge-formats`
-reads and writes the metadata embedded in EPUB, PDF, MOBI, AZW3, CBZ, FB2, DOCX, TXTZ and HTMLZ
-files, and reads CBR comics and the metadata Calibre finds in plain TXT and HTML books. It also
-extracts the cover image of EPUB, MOBI, AZW3, CBZ, FB2, DOCX, TXTZ and HTMLZ books, choosing the
-same picture Calibre does, draws covers for books without one, and keeps a folder of cover
-thumbnails, made in parallel. `loreforge-sources` downloads metadata and covers from Google
-Books and Open Library, ranking and merging the matches the way Calibre does. Books can be
-edited in bulk, and metadata can be read from file names with Calibre-style patterns when
-books are added, together with the metadata and cover inside each file. Bulk edits include
-Calibre's search and replace, with regular expressions. The desktop app does not show a library yet. The roadmap and checklist live in the shared LoreForge Roadmap & Checklist document.
+**Status:** Phase 1 (library core) in progress. `loreforge-core` can read Calibre libraries, edit
+every standard metadata field and custom column (keeping book folders and `metadata.opf` backups in
+step the way Calibre does, writing backups in the background), add books with duplicate detection,
+and search with Calibre's search language, including saved searches, virtual libraries and user
+categories, and add books dropped into a watched folder. Phase 2 (metadata) has started:
+`loreforge-formats` reads and writes the metadata embedded in EPUB, PDF, MOBI, AZW3, CBZ, FB2, DOCX,
+TXTZ and HTMLZ files, and reads CBR comics and the metadata Calibre finds in plain TXT and HTML
+books. It also extracts the cover image of EPUB, MOBI, AZW3, CBZ, FB2, DOCX, TXTZ and HTMLZ books,
+choosing the same picture Calibre does, draws covers for books without one, and keeps a folder of
+cover thumbnails, made in parallel. `loreforge-sources` downloads metadata and covers from Google
+Books and Open Library, ranking and merging the matches the way Calibre does. Books can be edited in
+bulk, and metadata can be read from file names with Calibre-style patterns when books are added,
+together with the metadata and cover inside each file. Bulk edits include Calibre's search and
+replace, with regular expressions. The desktop app does not show a library yet. The roadmap and
+checklist live in the shared LoreForge Roadmap & Checklist document.
 
 ## Platforms
 
