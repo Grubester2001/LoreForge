@@ -193,6 +193,11 @@ pub(crate) mod memory {
             self.lock().keys().cloned().collect()
         }
 
+        /// The contents of a file, or `None` if it does not exist.
+        pub fn bytes(&self, path: &Path) -> Option<Vec<u8>> {
+            self.lock().get(path).cloned()
+        }
+
         /// The contents of a file as text, or `None` if it does not exist.
         pub fn text(&self, path: &Path) -> Option<String> {
             self.lock()

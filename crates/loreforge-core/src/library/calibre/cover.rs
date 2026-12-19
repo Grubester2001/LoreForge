@@ -15,7 +15,7 @@ use crate::library::model::Book;
 pub const COVER_FILE: &str = "cover.jpg";
 
 /// The bytes every JPEG file starts with: the start-of-image marker and the next marker's `FF`.
-const JPEG_START: [u8; 3] = [0xFF, 0xD8, 0xFF];
+pub(super) const JPEG_START: [u8; 3] = [0xFF, 0xD8, 0xFF];
 
 impl CalibreLibrary {
     /// Where `book`'s cover is stored, or `None` if the book has no cover.

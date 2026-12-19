@@ -8,6 +8,9 @@
 //! TXTZ and HTMLZ archives ([`extz`]), and, read only as in Calibre, plain text ([`txt`]) and
 //! HTML ([`html`]).
 //!
+//! Adding books: [`import`] reads every file of a book the way Calibre does when adding it,
+//! combining what the files hold with what their names give.
+//!
 //! Covers: each format's `read_cover` finds the cover Calibre would, [`cover::generate`] draws a
 //! cover for a book without one, and [`thumbnail`] keeps a folder of small copies for browsing.
 
@@ -22,6 +25,7 @@ mod error;
 pub mod extz;
 pub mod fb2;
 pub mod html;
+pub mod import;
 mod metadata;
 pub mod mobi;
 pub mod opf;

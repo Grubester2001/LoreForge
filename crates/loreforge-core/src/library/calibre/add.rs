@@ -21,11 +21,12 @@ use deunicode::deunicode_char;
 use jiff::Timestamp;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
+use super::cover::{COVER_FILE, JPEG_START};
 use super::files::{ContentHash, FileStamp, LibraryFiles};
 use super::layout::{book_folder, file_stem};
 use super::write::{
-    PUBLISHERS, SERIES, UNKNOWN, link_authors, mark_dirty, non_blank, replace_links, unique_names,
-    write_comments, write_identifier,
+    PUBLISHERS, SERIES, TAGS, UNKNOWN, link_authors, mark_dirty, non_blank, replace_links,
+    unique_names, write_comments, write_identifier, write_languages, write_rating,
 };
 use super::{
     CalibreLibrary, LibraryError, UNDEFINED_DATE_TEXT, author_name_from_db, format_timestamp,
@@ -281,10 +282,34 @@ impl CalibreLibrary {
         if let Some(publisher) = non_blank(book.publisher.as_deref()) {
             replace_links(&transaction, id, PUBLISHERS, &[publisher])?;
         }
-        if let Some(isbn) = &book.isbn {
-            write_identifier(&transaction, id, "isbn", isbn)?;
+        let tags: Vec<&str> = book.tags.iter().map(String::as_str).collect();
+        replace_links(&transaction, id, TAGS, &unique_names(&tags))?;
+        write_languages(&transaction, id, &book.languages)?;
+        write_rating(&transaction, id, book.rating)?;
+        for (scheme, value) in &book.identifiers {
+            write_identifier(&transaction, id, scheme, value)?;
         }
         write_comments(&transaction, id, book.comments.as_deref())?;
+        // A sort given by the book file wins over the derived one, as in Calibre.
+        if let Some(sort) = non_blank(book.title_sort.as_deref()) {
+            transaction
+                .prepare_cached("UPDATE books SET sort = ?1 WHERE id = ?2")?
+                .execute(params![sort, id])?;
+        }
+        if let Some(sort) = non_blank(book.author_sort.as_deref()) {
+            transaction
+                .prepare_cached("UPDATE books SET author_sort = ?1 WHERE id = ?2")?
+                .execute(params![sort, id])?;
+        }
+        let cover = book
+            .cover
+            .as_deref()
+            .filter(|jpeg| jpeg.starts_with(&JPEG_START));
+        if cover.is_some() {
+            transaction
+                .prepare_cached("UPDATE books SET has_cover = 1 WHERE id = ?1")?
+                .execute([id])?;
+        }
 
         let folder = book_folder(id, title, authors[0]);
         transaction.execute(
@@ -292,7 +317,14 @@ impl CalibreLibrary {
             params![folder, id],
         )?;
         let mut copies = Copies::new(self.files.as_ref(), self.root.join(&folder));
-        let stored = copies.copy_all(&transaction, id, &file_stem(title, authors[0]), sources);
+        let stored = copies
+            .copy_all(&transaction, id, &file_stem(title, authors[0]), sources)
+            .and_then(|stored| {
+                if let Some(jpeg) = cover {
+                    copies.write_cover(jpeg)?;
+                }
+                Ok(stored)
+            });
         let committed = stored.and_then(|stored| {
             mark_dirty(&transaction, id)?;
             transaction.commit()?;
@@ -376,6 +408,14 @@ impl<'files> Copies<'files> {
             });
         }
         Ok(stored)
+    }
+
+    /// Write the book's `cover.jpg`.
+    fn write_cover(&mut self, jpeg: &[u8]) -> Result<(), LibraryError> {
+        let path = self.folder.join(COVER_FILE);
+        self.files.write_atomically(&path, jpeg)?;
+        self.copied.push(path);
+        Ok(())
     }
 
     /// Remove the copies and the folders they created, if now empty. Best effort: the error
@@ -585,6 +625,7 @@ mod tests {
 
     use super::*;
     use crate::library::calibre::test_support::{MemoryFiles, empty_library_with_files};
+    use crate::library::model::Rating;
 
     fn library() -> (CalibreLibrary, Arc<MemoryFiles>) {
         let (library, files) = empty_library_with_files();
@@ -761,7 +802,9 @@ mod tests {
 
     #[test]
     fn file_name_metadata_is_stored() -> Result<(), LibraryError> {
-        let (mut library, _files) = library();
+        /// The start of a JPEG file, enough to be stored as a cover.
+        const COVER: [u8; 7] = [0xFF, 0xD8, 0xFF, 0xE0, 1, 2, 3];
+        let (mut library, files) = library();
         let published = "1969-10-15T00:00:00Z".parse().expect("valid timestamp");
         let book = NewBook {
             title: "Dune Messiah".to_owned(),
@@ -770,20 +813,33 @@ mod tests {
             series_index: Some(2.0),
             publisher: Some("Putnam".to_owned()),
             published: Some(published),
-            isbn: Some("978-0399101403".to_owned()),
+            identifiers: [("isbn".to_owned(), "978-0399101403".to_owned())].into(),
             comments: Some("The sequel.".to_owned()),
+            title_sort: Some("Messiah, Dune".to_owned()),
+            author_sort: Some("Herbert, F.".to_owned()),
+            tags: vec!["sf".to_owned(), "SF".to_owned()],
+            languages: vec!["eng".to_owned()],
+            rating: Rating::from_half_stars(8),
+            cover: Some(COVER.to_vec()),
             files: vec![PathBuf::from("in/other.epub")],
         };
 
         let id = added(library.add_books(&[book], Duplicates::Skip)?.remove(0));
 
         let stored = library.book(id)?;
-        let series = stored.series.expect("a series");
+        let series = stored.series.clone().expect("a series");
         assert_eq!((series.name.as_str(), series.index), ("Dune", 2.0));
         assert_eq!(stored.publisher.as_deref(), Some("Putnam"));
         assert_eq!(stored.published, Some(published));
         assert_eq!(stored.identifiers["isbn"], "978-0399101403");
         assert_eq!(stored.comments.as_deref(), Some("The sequel."));
+        assert_eq!(stored.title_sort, "Messiah, Dune");
+        assert_eq!(stored.author_sort, "Herbert, F.");
+        assert_eq!(stored.tags, ["sf"]);
+        assert_eq!(stored.languages, ["eng"]);
+        assert_eq!(stored.rating, Rating::from_half_stars(8));
+        let cover = library.cover_path(&stored).expect("a cover");
+        assert_eq!(files.bytes(&cover).as_deref(), Some(&COVER[..]));
         Ok(())
     }
 

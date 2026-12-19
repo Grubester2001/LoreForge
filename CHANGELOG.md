@@ -232,6 +232,18 @@ All notable changes to LoreForge are recorded here. The format follows
   database calls, including the `metadata.opf` backups and a clean `check_library`.
   Tagging 1,000 books and untagging them again takes about 1 s, most of it writing their
   backups.
+- Adding books reads each file's own metadata and cover, as Calibre does:
+  `loreforge_formats::import::read_book` combines a book's file name with the metadata of each
+  of its formats, in Calibre's order of format priority (an EPUB beats a PDF, which beats an
+  HTML file), merging tags and identifiers, and keeps the largest cover. An OPF file beside the
+  book that Calibre wrote stands for the whole book; one it did not write is ignored. `read_books`
+  and `scan_folder` read many books in parallel (100 books in about 11 ms). Checked against
+  Calibre's `metadata_from_formats` and against `calibredb add` on the same folders.
+  `CalibreLibrary::add_books` now stores what was read: tags, languages, rating, identifiers,
+  description, title and author sorts, and the cover.
+- `import::group_paths` groups files into books by name, and `import::list_files` lists the
+  files in a folder, so other crates can read books their own way.
+- `tree::Element::attributes` lists an element's attributes.
 - `loreforge_core::text` (author list splitting, Calibre's title case, capitalize, swap case)
   and `loreforge_core::dates` (Calibre's date reading), shared by every crate.
 - `FormatError::Image` for images that cannot be decoded or re-encoded.
@@ -245,6 +257,9 @@ All notable changes to LoreForge are recorded here. The format follows
   names with; `import::guess_from_file_name` is replaced by `FileNamePattern::read`.
   `AutoAddOptions` holds the pattern too, so `CalibreLibrary::auto_add` takes the options by
   reference.
+- `NewBook` holds every field a book file can give: title and author sorts, tags, languages,
+  rating, identifiers (in place of `isbn`) and a JPEG cover. It derives `Default`, so a book can
+  be built with `..NewBook::default()`.
 - `loreforge_formats::dates` moved to `loreforge_core::dates`, and title case moved from
   `loreforge_sources::text` to `loreforge_core::text`.
 - `metadata.opf` backups of many books are written together: one transaction and one read of

@@ -16,7 +16,7 @@ same picture Calibre does, draws covers for books without one, and keeps a folde
 thumbnails, made in parallel. `loreforge-sources` downloads metadata and covers from Google
 Books and Open Library, ranking and merging the matches the way Calibre does. Books can be
 edited in bulk, and metadata can be read from file names with Calibre-style patterns when
-books are added. The desktop app does not show a library yet. The roadmap and checklist live in the shared LoreForge Roadmap & Checklist document.
+books are added, together with the metadata and cover inside each file. The desktop app does not show a library yet. The roadmap and checklist live in the shared LoreForge Roadmap & Checklist document.
 
 ## Platforms
 
@@ -98,14 +98,16 @@ Calibre's `ebook-meta`, found next to `calibredb`. Set `LOREFORGE_REAL_BOOKS` to
 own books to check every EPUB and PDF in it as well, and MOBI, AZW3, joint MOBI/KF8, FB2, DOCX,
 TXT, TXTZ and HTMLZ files that Calibre's `ebook-convert` makes from each EPUB; the tests work on
 temporary copies. The cover tests check that each format's cover matches the one `ebook-meta
---get-cover` saves:
+--get-cover` saves, and the import tests compare the metadata read for adding books with
+Calibre's `metadata_from_formats` and `calibredb add`:
 
 ```sh
 LOREFORGE_CALIBREDB="C:/Program Files/Calibre2/calibredb.exe" \
 LOREFORGE_REAL_BOOKS="C:/Users/me/Books" \
     cargo test -p loreforge-formats --test calibre_epub --test calibre_pdf \
         --test calibre_mobi --test calibre_comic --test calibre_fb2 \
-        --test calibre_docx --test calibre_txt_html --test calibre_covers -- --ignored
+        --test calibre_docx --test calibre_txt_html --test calibre_covers \
+        --test calibre_import -- --ignored --test-threads=1
 ```
 
 The metadata download tests compare title case and search words with Calibre's own functions

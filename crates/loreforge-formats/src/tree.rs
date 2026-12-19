@@ -69,6 +69,12 @@ impl Element {
         self.local == local && self.namespace.as_deref() == Some(namespace)
     }
 
+    /// Every attribute, as written (name with prefix) and its value, in order.
+    #[must_use]
+    pub fn attributes(&self) -> &[(String, String)] {
+        &self.attributes
+    }
+
     /// The value of the attribute written as `name`.
     #[must_use]
     pub fn attribute(&self, name: &str) -> Option<&str> {

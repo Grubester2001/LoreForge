@@ -2,7 +2,7 @@
 //!
 //! A book's metadata comes from its file name through a [`FileNamePattern`], a regular
 //! expression with named groups, as Calibre reads file names (its "Read metadata from file
-//! name" pattern).
+//! name" pattern). `loreforge_formats::import` adds the metadata stored inside the files.
 
 use std::collections::BTreeMap;
 use std::io;
@@ -14,6 +14,7 @@ use jiff::tz::TimeZone;
 use regex::{Captures, Regex};
 
 use crate::dates::parse_only_date;
+use crate::library::model::Rating;
 use crate::text::{collapse, split_authors};
 
 /// Calibre's default file name pattern: everything before the last `" - "` is the title, and
@@ -44,8 +45,18 @@ pub const BOOK_EXTENSIONS: &[&str] = &[
 pub struct NewBook {
     /// Title; blank becomes "Unknown".
     pub title: String,
+    /// Sort form of the title; `None` derives it from the title.
+    pub title_sort: Option<String>,
     /// Authors in display order; none becomes "Unknown".
     pub authors: Vec<String>,
+    /// Combined author sort, e.g. "Herbert, Frank"; `None` derives it from the authors.
+    pub author_sort: Option<String>,
+    /// Tags, in order.
+    pub tags: Vec<String>,
+    /// ISO 639 language codes, primary first.
+    pub languages: Vec<String>,
+    /// Star rating.
+    pub rating: Option<Rating>,
     /// Series name.
     pub series: Option<String>,
     /// Position in the series; 1 when not given.
@@ -54,10 +65,13 @@ pub struct NewBook {
     pub publisher: Option<String>,
     /// Publication date.
     pub published: Option<Timestamp>,
-    /// ISBN, stored as given (Calibre does not check ISBNs read from file names).
-    pub isbn: Option<String>,
-    /// Description.
+    /// External identifiers by scheme, e.g. `"isbn" -> "9780441013593"`. An ISBN read from a
+    /// file name is stored as given, as Calibre stores it.
+    pub identifiers: BTreeMap<String, String>,
+    /// Description, usually HTML.
     pub comments: Option<String>,
+    /// The cover, as JPEG bytes.
+    pub cover: Option<Vec<u8>>,
     /// The book's files, one per format. When two files share a format, the first is used.
     pub files: Vec<PathBuf>,
 }
@@ -210,7 +224,9 @@ impl FileNamePattern {
             book.series_index = group("series_index")
                 .and_then(|index| index.parse::<f64>().ok())
                 .filter(|index| index.is_finite());
-            book.isbn = group("isbn");
+            if let Some(isbn) = group("isbn") {
+                book.identifiers.insert("isbn".to_owned(), isbn);
+            }
             book.publisher = group("publisher");
             book.published = group("published").and_then(|date| parse_only_date(&date, today));
             book.comments = group("comments");
@@ -271,22 +287,7 @@ pub fn scan_folder(
     recursive: bool,
     pattern: &FileNamePattern,
 ) -> io::Result<Vec<NewBook>> {
-    let mut files = Vec::new();
-    let mut pending = vec![folder.to_path_buf()];
-    while let Some(current) = pending.pop() {
-        for entry in std::fs::read_dir(&current)? {
-            let entry = entry?;
-            let kind = entry.file_type()?;
-            if kind.is_dir() {
-                if recursive {
-                    pending.push(entry.path());
-                }
-            } else if kind.is_file() {
-                files.push(entry.path());
-            }
-        }
-    }
-    Ok(group_files(files, pattern))
+    Ok(group_files(list_files(folder, recursive)?, pattern))
 }
 
 /// Group files into books: files with a [`BOOK_EXTENSIONS`] extension and the same name (in any
@@ -315,6 +316,22 @@ pub fn group_files(
     files: impl IntoIterator<Item = PathBuf>,
     pattern: &FileNamePattern,
 ) -> Vec<NewBook> {
+    group_paths(files)
+        .into_iter()
+        .map(|files| NewBook::from_files_with(files, pattern))
+        .collect()
+}
+
+/// Group files into books as [`group_files`] does, without reading their names.
+///
+/// # Arguments
+///
+/// * `files` - Paths of files, in any order.
+///
+/// # Returns
+///
+/// Each book's files, sorted; the books ordered by folder and name.
+pub fn group_paths(files: impl IntoIterator<Item = PathBuf>) -> Vec<Vec<PathBuf>> {
     // Keyed by (folder, lower-case name); a BTreeMap keeps the result in a stable, sorted order.
     let mut groups: BTreeMap<(PathBuf, String), Vec<PathBuf>> = BTreeMap::new();
     for path in files.into_iter().filter(|path| is_book_file(path)) {
@@ -328,9 +345,33 @@ pub fn group_files(
         .into_values()
         .map(|mut files| {
             files.sort();
-            NewBook::from_files_with(files, pattern)
+            files
         })
         .collect()
+}
+
+/// List the files in `folder` (and its subfolders if `recursive`), in no particular order.
+///
+/// # Errors
+///
+/// Returns the I/O error if a folder cannot be listed.
+pub fn list_files(folder: &Path, recursive: bool) -> io::Result<Vec<PathBuf>> {
+    let mut files = Vec::new();
+    let mut pending = vec![folder.to_path_buf()];
+    while let Some(current) = pending.pop() {
+        for entry in std::fs::read_dir(&current)? {
+            let entry = entry?;
+            let kind = entry.file_type()?;
+            if kind.is_dir() {
+                if recursive {
+                    pending.push(entry.path());
+                }
+            } else if kind.is_file() {
+                files.push(entry.path());
+            }
+        }
+    }
+    Ok(files)
 }
 
 /// Whether `path` has one of the [`BOOK_EXTENSIONS`].
@@ -400,7 +441,7 @@ mod tests {
         assert_eq!(book.authors, ["F H"]);
         assert_eq!(book.series.as_deref(), Some("Saga"));
         assert_eq!(book.series_index, Some(2.5));
-        assert_eq!(book.isbn.as_deref(), Some("978-0441013593"));
+        assert_eq!(book.identifiers["isbn"], "978-0441013593");
         assert_eq!(book.publisher.as_deref(), Some("Putnam"));
         assert_eq!(
             book.published.map(|date| date.to_string()).as_deref(),

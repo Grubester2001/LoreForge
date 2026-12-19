@@ -12,7 +12,8 @@
 //! and rewriting the package document of an archive holding 20 MB of text. Cover benchmarks
 //! read a 600 by 800 JPEG cover from the 20 MB EPUB, MOBI, FB2 (base64), CBZ and DOCX files,
 //! draw a 600 by 800 cover, and make thumbnails of 64 covers of 1200 by 1800 (and check that 64
-//! thumbnails are current).
+//! thumbnails are current). The import benchmark reads 100 books to add, each an EPUB with a
+//! cover and a TXT file.
 //!
 //! Run with `cargo bench -p loreforge-formats --bench metadata`.
 
@@ -24,11 +25,12 @@ use std::path::{Path, PathBuf};
 use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
 use jiff::Timestamp;
 use loreforge_core::library::ids::BookId;
+use loreforge_core::library::import::FileNamePattern;
 use loreforge_formats::ReadContext;
 use loreforge_formats::cover::generate::CoverDesign;
 use loreforge_formats::opf::{read_metadata, write_metadata};
 use loreforge_formats::thumbnail::ThumbnailCache;
-use loreforge_formats::{BookMetadata, comic, docx, epub, extz, fb2, html, mobi, pdf, txt};
+use loreforge_formats::{BookMetadata, comic, docx, epub, extz, fb2, html, import, mobi, pdf, txt};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
@@ -122,8 +124,8 @@ fn package() -> String {
     )
 }
 
-/// Write an EPUB at `path` holding `opf` and `CHAPTER_COUNT` stored chapters.
-fn build_epub(path: &Path, opf: &str) {
+/// Write an EPUB at `path` holding `opf`, a cover and `chapters` stored chapters.
+fn build_epub(path: &Path, opf: &str, chapters: usize) {
     let mut writer = ZipWriter::new(std::fs::File::create(path).expect("create EPUB"));
     let stored = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
     writer.start_file("mimetype", stored).expect("entry");
@@ -142,9 +144,9 @@ fn build_epub(path: &Path, opf: &str) {
     writer.write_all(opf.as_bytes()).expect("write");
     writer.start_file("cover.jpg", stored).expect("entry");
     writer.write_all(&jpeg(600, 800)).expect("write");
-    // Stored, so the archive really is about CHAPTER_COUNT * CHAPTER_BYTES on disk.
+    // Stored, so the archive really is about `chapters * CHAPTER_BYTES` on disk.
     let chapter = vec![b'x'; CHAPTER_BYTES];
-    for number in 0..CHAPTER_COUNT {
+    for number in 0..chapters {
         writer
             .start_file(format!("c{number}.xhtml"), stored)
             .expect("entry");
@@ -168,7 +170,7 @@ fn opf_benchmarks(criterion: &mut Criterion) {
 
     let folder = tempfile::tempdir().expect("temp dir");
     let path = folder.path().join("book.epub");
-    build_epub(&path, &opf);
+    build_epub(&path, &opf, CHAPTER_COUNT);
     criterion.bench_function("epub_read_metadata_20mb", |bench| {
         bench.iter(|| epub::read_metadata(black_box(&path)));
     });
@@ -554,6 +556,30 @@ fn cover_benchmarks(criterion: &mut Criterion) {
     });
 }
 
+/// Books in the benchmark import folder.
+const IMPORT_BOOK_COUNT: usize = 100;
+
+/// Reading the metadata and covers of a folder of books to add, one folder per book.
+fn import_benchmarks(criterion: &mut Criterion) {
+    let folder = tempfile::tempdir().expect("temp dir");
+    let opf = package();
+    for number in 0..IMPORT_BOOK_COUNT {
+        let book = folder.path().join(format!("book {number}"));
+        std::fs::create_dir(&book).expect("book folder");
+        build_epub(&book.join("Dune - Frank Herbert.epub"), &opf, 10);
+        std::fs::write(
+            book.join("Dune - Frank Herbert.txt"),
+            "Dune\n\n\nFrank Herbert\n",
+        )
+        .expect("write TXT");
+    }
+    let pattern = FileNamePattern::default();
+    let context = ReadContext::now();
+    criterion.bench_function("import_scan_folder_100_books", |bench| {
+        bench.iter(|| import::scan_folder(black_box(folder.path()), true, &pattern, &context));
+    });
+}
+
 criterion_group!(
     benches,
     opf_benchmarks,
@@ -563,6 +589,7 @@ criterion_group!(
     fb2_benchmarks,
     docx_benchmarks,
     text_benchmarks,
-    cover_benchmarks
+    cover_benchmarks,
+    import_benchmarks
 );
 criterion_main!(benches);
