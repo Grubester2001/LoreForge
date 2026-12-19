@@ -43,6 +43,7 @@ use thiserror::Error;
 
 pub use self::add::{AddOutcome, DuplicateReason, Duplicates};
 pub use self::auto_add::{AutoAddOptions, AutoAdded};
+use self::backup::BackupWriter;
 pub use self::backup::{BackupSummary, OPF_FILE};
 pub use self::bulk::{BulkEdit, CaseChange, FieldChange, SeriesChange, SeriesNumbering};
 pub use self::cover::COVER_FILE;
@@ -161,6 +162,17 @@ pub struct CalibreLibrary {
     data_dir: Option<PathBuf>,
     mode: OpenMode,
     schema_version: i32,
+    /// Writes `metadata.opf` backups in the background (see [`backup`]).
+    backups: BackupWriter,
+}
+
+/// Dropping a library waits for its backups to reach the disk and clears their marks.
+impl Drop for CalibreLibrary {
+    fn drop(&mut self) {
+        if let Err(error) = self.finish_backups(true) {
+            tracing::warn!(%error, "could not clear the marks of written backups");
+        }
+    }
 }
 
 impl CalibreLibrary {
@@ -243,6 +255,7 @@ impl CalibreLibrary {
             data_dir: None,
             mode,
             schema_version,
+            backups: BackupWriter::default(),
         })
     }
 
@@ -332,6 +345,12 @@ pub(crate) mod test_support {
     /// Core tables and triggers of a real Calibre 9.20 library.
     pub const CALIBRE_SCHEMA: &str =
         include_str!("../../../tests/fixtures/calibre_core_schema.sql");
+
+    /// `library`, opened read-only from now on.
+    pub fn read_only(mut library: CalibreLibrary) -> CalibreLibrary {
+        library.mode = OpenMode::ReadOnly;
+        library
+    }
 
     /// An empty in-memory library with Calibre's schema.
     pub fn empty_library() -> CalibreLibrary {

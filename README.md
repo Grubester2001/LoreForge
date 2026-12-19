@@ -6,8 +6,8 @@ audiobooks as first-class books: same library, same metadata, same devices.
 
 **Status:** Phase 1 (library core) in progress. `loreforge-core` can read Calibre libraries,
 edit every standard metadata field and custom column (keeping book folders and `metadata.opf`
-backups in step the way Calibre does), add books with duplicate detection, and search with
-Calibre's search language, including saved searches, virtual libraries and user categories,
+backups in step the way Calibre does, writing backups in the background), add books with
+duplicate detection, and search with Calibre's search language, including saved searches, virtual libraries and user categories,
 and add books dropped into a watched folder. Phase 2 (metadata) has started: `loreforge-formats`
 reads and writes the metadata embedded in EPUB, PDF, MOBI, AZW3, CBZ, FB2, DOCX, TXTZ and HTMLZ
 files, and reads CBR comics and the metadata Calibre finds in plain TXT and HTML books. It also

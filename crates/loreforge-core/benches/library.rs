@@ -273,6 +273,14 @@ fn bench_bulk_edit_and_file_names(
             writable.bulk_edit(&chosen, &untag).expect("untag books");
         });
     });
+    // The same, waiting until every backup is on disk.
+    group.bench_function("bulk_tag_and_untag_1000_books_with_backups_written", |b| {
+        b.iter(|| {
+            writable.bulk_edit(&chosen, &tag).expect("tag books");
+            writable.bulk_edit(&chosen, &untag).expect("untag books");
+            writable.flush_backups().expect("backups written")
+        });
+    });
     // Search and replace in the same books: add " Press" to each publisher, then take it off.
     let add_press = SearchReplace::regex(SearchField::Publisher, "^(.+)$", r"\1 Press")
         .build()

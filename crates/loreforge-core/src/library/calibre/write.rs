@@ -318,6 +318,10 @@ impl CalibreLibrary {
         apply: impl FnOnce(&Transaction<'_>) -> rusqlite::Result<()>,
     ) -> Result<(), LibraryError> {
         self.ensure_writable()?;
+        if folders == Folders::Relocate {
+            // A folder must not move while its backup is being written into it.
+            self.finish_backups(true)?;
+        }
         let transaction = self.conn.transaction()?;
         transaction
             .prepare_cached("SELECT 1 FROM books WHERE id = ?1")?

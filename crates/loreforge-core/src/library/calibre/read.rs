@@ -22,7 +22,7 @@ struct Query<'sql> {
 
 impl Query<'_> {
     /// The SQL text for `scope`; a single book is selected through parameter `?1`.
-    fn sql(self, scope: Scope) -> String {
+    fn sql(self, scope: Scope<'_>) -> String {
         let Self {
             select,
             book_column,
@@ -31,6 +31,9 @@ impl Query<'_> {
         let filter = match scope {
             Scope::All => String::new(),
             Scope::Book(_) => format!(" WHERE {book_column} = ?1"),
+            Scope::Books { .. } => {
+                format!(" WHERE {book_column} IN (SELECT value FROM json_each(?1))")
+            }
         };
         let order = if order.is_empty() {
             String::new()
@@ -43,9 +46,17 @@ impl Query<'_> {
 
 /// Which books to load.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Scope {
+enum Scope<'ids> {
     All,
     Book(BookId),
+    /// Several books, as a JSON array of ids such as `[1,7]`, which SQLite's `json_each` reads,
+    /// so each query runs once however many books there are.
+    Books {
+        /// The ids as JSON.
+        json: &'ids str,
+        /// How many ids there are.
+        count: usize,
+    },
 }
 
 const BOOKS: Query<'static> = Query {
@@ -140,8 +151,38 @@ impl CalibreLibrary {
             .ok_or(LibraryError::BookNotFound(id))
     }
 
+    /// Load several books with all of their standard metadata, running each query once for all
+    /// of them.
+    ///
+    /// # Returns
+    ///
+    /// The books that exist, ordered by id.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LibraryError::Database`] if a query fails.
+    pub(super) fn books_by_id(&self, ids: &[BookId]) -> Result<Vec<Book>, LibraryError> {
+        let json = ids_json(ids);
+        self.load(Scope::Books {
+            json: &json,
+            count: ids.len(),
+        })
+    }
+
+    /// [`Self::books_by_id`], by id.
+    pub(super) fn books_by_id_map(
+        &self,
+        ids: &[BookId],
+    ) -> Result<HashMap<BookId, Book>, LibraryError> {
+        Ok(self
+            .books_by_id(ids)?
+            .into_iter()
+            .map(|book| (book.id, book))
+            .collect())
+    }
+
     /// Load the books in `scope`.
-    fn load(&self, scope: Scope) -> Result<Vec<Book>, LibraryError> {
+    fn load(&self, scope: Scope<'_>) -> Result<Vec<Book>, LibraryError> {
         // One snapshot for all queries: consistent even if Calibre writes meanwhile, and the file
         // lock is taken once instead of once per query.
         let _snapshot = ReadSnapshot::begin(&self.conn)?;
@@ -245,7 +286,7 @@ impl CalibreLibrary {
     }
 
     /// Read the `books` table itself; related tables are attached afterwards.
-    fn load_book_rows(&self, scope: Scope) -> Result<Vec<Book>, LibraryError> {
+    fn load_book_rows(&self, scope: Scope<'_>) -> Result<Vec<Book>, LibraryError> {
         let capacity = match scope {
             Scope::All => {
                 let count: i64 = self
@@ -254,6 +295,7 @@ impl CalibreLibrary {
                 usize::try_from(count).unwrap_or_default()
             }
             Scope::Book(_) => 1,
+            Scope::Books { count, .. } => count,
         };
         let mut books = Vec::with_capacity(capacity);
         let mut statement = self.conn.prepare_cached(&BOOKS.sql(scope))?;
@@ -263,6 +305,20 @@ impl CalibreLibrary {
         }
         Ok(books)
     }
+}
+
+/// `ids` as a JSON array such as `[1,7]`, for SQLite's `json_each`.
+pub(super) fn ids_json(ids: &[BookId]) -> String {
+    let mut json = String::with_capacity(ids.len() * 8 + 2);
+    json.push('[');
+    for (position, id) in ids.iter().enumerate() {
+        if position > 0 {
+            json.push(',');
+        }
+        json.push_str(&id.get().to_string());
+    }
+    json.push(']');
+    json
 }
 
 /// Keeps every query of one load inside a single read transaction until dropped.
@@ -287,8 +343,8 @@ impl Drop for ReadSnapshot<'_> {
     }
 }
 
-impl Scope {
-    /// Run `statement`, binding the book id when the scope is a single book.
+impl Scope<'_> {
+    /// Run `statement`, binding the book id or ids the scope names.
     fn query<'statement>(
         self,
         statement: &'statement mut rusqlite::CachedStatement<'_>,
@@ -296,6 +352,7 @@ impl Scope {
         match self {
             Self::All => statement.query([]),
             Self::Book(id) => statement.query([id]),
+            Self::Books { json, .. } => statement.query([json]),
         }
     }
 }
@@ -340,7 +397,7 @@ struct Loader<'a> {
     library: &'a CalibreLibrary,
     books: &'a mut Vec<Book>,
     positions: &'a HashMap<BookId, usize>,
-    scope: Scope,
+    scope: Scope<'a>,
 }
 
 impl Loader<'_> {

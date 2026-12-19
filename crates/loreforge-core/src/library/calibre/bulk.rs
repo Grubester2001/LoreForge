@@ -7,11 +7,13 @@
 //! Books whose title or first author changed are renamed on disk the way a single change
 //! renames them, and every changed book's `metadata.opf` backup is rewritten.
 
+use std::collections::HashMap;
+
 use jiff::Timestamp;
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior};
 
 use super::relocate::{MoveLog, relocate_book};
-use super::search_replace::{NewValue, SearchReplace};
+use super::search_replace::{NewValue, SearchField, SearchReplace};
 use super::write::{
     PUBLISHERS, SERIES, SortColumn, TAGS, UNKNOWN, link_authors, mark_dirty, non_blank,
     replace_links, unique_names, write_comments, write_identifier, write_languages,
@@ -256,6 +258,19 @@ impl BulkEdit {
         self.swap_title_and_author || self.title_case.is_some() || self.edits_tags()
     }
 
+    /// Whether the edit can change titles or authors, and so rename book folders.
+    fn may_rename(&self) -> bool {
+        self.swap_title_and_author
+            || self.title_case.is_some()
+            || self.authors.is_some()
+            || self.search_replace.as_ref().is_some_and(|search| {
+                matches!(
+                    search.destination(),
+                    SearchField::Title | SearchField::Authors
+                )
+            })
+    }
+
     /// Whether the edit changes tags.
     fn edits_tags(&self) -> bool {
         self.remove_all_tags || !self.add_tags.is_empty() || !self.remove_tags.is_empty()
@@ -339,11 +354,16 @@ impl CalibreLibrary {
         if edit.is_empty() {
             return Ok(());
         }
+        if edit.may_rename() {
+            // A folder must not move while its backup is being written into it.
+            self.finish_backups(true)?;
+        }
         // Each book's current state, read before the transaction, only when the edit needs it.
-        let current: Vec<Option<Book>> = books
-            .iter()
-            .map(|&book| edit.reads_books().then(|| self.book(book)).transpose())
-            .collect::<Result<_, _>>()?;
+        let current = if edit.reads_books() {
+            self.books_by_id_map(books)?
+        } else {
+            HashMap::new()
+        };
         // An unchecked transaction borrows the connection shared rather than exclusively, so the
         // search and replace can load books (which reads in a nested savepoint) while it is
         // open. Nothing else uses the connection meanwhile: `bulk_edit` holds `&mut self`.
@@ -351,8 +371,11 @@ impl CalibreLibrary {
         let mut moves: Vec<MoveLog> = Vec::new();
         let applied = apply_all(&transaction, edit, books, &current).and_then(|mut renamed| {
             if let Some(search) = &edit.search_replace {
+                // The books as the other changes left them, loaded together.
+                let changed = self.books_by_id_map(books)?;
                 for (&book, renamed) in books.iter().zip(&mut renamed) {
-                    let value = search.new_value(&self.book(book)?)?;
+                    let record = changed.get(&book).ok_or(LibraryError::BookNotFound(book))?;
+                    let value = search.new_value(record)?;
                     *renamed |= write_new_value(&transaction, book, &value)?;
                 }
             }
@@ -383,7 +406,7 @@ impl CalibreLibrary {
     }
 }
 
-/// Apply `edit` (all but its search and replace) to each of `books` (with its `current` state)
+/// Apply `edit` (all but its search and replace) to each of `books` (using its state in `current`)
 /// inside `transaction`.
 ///
 /// # Returns
@@ -393,7 +416,7 @@ fn apply_all(
     transaction: &Transaction<'_>,
     edit: &BulkEdit,
     books: &[BookId],
-    current: &[Option<Book>],
+    current: &HashMap<BookId, Book>,
 ) -> Result<Vec<bool>, LibraryError> {
     for &book in books {
         transaction
@@ -404,8 +427,9 @@ fn apply_all(
     }
     let mut numbers = SeriesNumbers::new(transaction, &edit.series)?;
     let mut renamed = Vec::with_capacity(books.len());
-    for (&book, current) in books.iter().zip(current) {
-        let (title, authors) = edit.names(current.as_ref());
+    for &book in books {
+        let current = current.get(&book);
+        let (title, authors) = edit.names(current);
         if let Some(title) = &title {
             write_title(transaction, book, title)?;
         }
@@ -455,9 +479,7 @@ fn apply_all(
             FieldChange::Set(codes) => write_languages(transaction, book, codes)?,
         }
         if edit.edits_tags() {
-            let tags = current
-                .as_ref()
-                .map_or(&[][..], |book| book.tags.as_slice());
+            let tags = current.map_or(&[][..], |book| book.tags.as_slice());
             replace_links(transaction, book, TAGS, &edit.tags(tags))?;
         }
         mark_dirty(transaction, book)?;

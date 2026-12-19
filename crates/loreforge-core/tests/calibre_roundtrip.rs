@@ -977,10 +977,23 @@ fn backups(library: &Path) -> Vec<(PathBuf, String)> {
         .filter(|(path, _)| path.file_name().is_some_and(|name| name == OPF_FILE))
         .map(|(path, _)| {
             let text = std::fs::read_to_string(library.join(&path)).expect("read backup");
-            let text: Vec<&str> = text
+            let mut text: Vec<&str> = text
                 .lines()
                 .filter(|line| !line.contains("opf:role=\"bkp\""))
                 .collect();
+            // Calibre writes a book's identifiers in an order that varies between runs, so
+            // they are compared sorted, in the places they hold.
+            let places: Vec<usize> = (0..text.len())
+                .filter(|&index| {
+                    text[index].contains("<dc:identifier opf:scheme=\"")
+                        && !text[index].contains(" id=\"")
+                })
+                .collect();
+            let mut identifiers: Vec<&str> = places.iter().map(|&index| text[index]).collect();
+            identifiers.sort_unstable();
+            for (&index, identifier) in places.iter().zip(identifiers) {
+                text[index] = identifier;
+            }
             (path, text.join("\n"))
         })
         .collect();
@@ -1089,7 +1102,10 @@ fn book_summaries(library: &Path, with_paths: bool) -> Vec<String> {
                 book.rating,
                 book.languages,
                 book.published.map(|date| date.to_string()),
-                book.identifiers,
+                // Calibre stores a book's identifiers in an order that varies between runs.
+                book.identifiers
+                    .iter()
+                    .collect::<std::collections::BTreeMap<_, _>>(),
                 book.comments,
             )
         })

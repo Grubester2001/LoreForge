@@ -230,8 +230,8 @@ All notable changes to LoreForge are recorded here. The format follows
   title or first author changes are renamed on disk; on any failure nothing changes and
   renamed folders move back. Checked against the same edits made through Calibre's own
   database calls, including the `metadata.opf` backups and a clean `check_library`.
-  Tagging 1,000 books and untagging them again takes about 1 s, most of it writing their
-  backups.
+  Tagging 1,000 books and untagging them again takes about 0.56 s, or 0.64 s including the
+  time to finish writing their backups.
 - Search and replace in bulk edits: `BulkEdit::search_replace` takes a `SearchReplace`, built
   with `SearchReplace::characters` or `SearchReplace::regex`, as in Calibre's "Search & replace"
   tab. It searches the title, title sort, authors, author sort, tags, series, publisher,
@@ -241,8 +241,7 @@ All notable changes to LoreForge are recorded here. The format follows
   can write its result to another field (including one identifier or the rating), replacing it
   or added before or after it, split into values or kept whole. It runs after the edit's other
   changes, in the same transaction. Checked against the same searches run through Calibre's
-  own bulk editor code. Searching 1,000 books (twice) takes about 1.2 s, most of it writing
-  their backups.
+  own bulk editor code. Searching 1,000 books (twice) takes about 0.56 s.
 - Adding books reads each file's own metadata and cover, as Calibre does:
   `loreforge_formats::import::read_book` combines a book's file name with the metadata of each
   of its formats, in Calibre's order of format priority (an EPUB beats a PDF, which beats an
@@ -281,8 +280,13 @@ All notable changes to LoreForge are recorded here. The format follows
   be built with `..NewBook::default()`.
 - `loreforge_formats::dates` moved to `loreforge_core::dates`, and title case moved from
   `loreforge_sources::text` to `loreforge_core::text`.
-- `metadata.opf` backups of many books are written together: one transaction and one read of
-  the library's settings for all of them, then the files written in parallel.
+- `metadata.opf` backups are written in the background, as Calibre writes them: a change
+  returns once its backups are rendered (about 15 ms for 1,000 books, in one transaction and in
+  parallel), and a background thread writes the files in parallel. A book stays marked as
+  changed until its backup is on disk, and keeps the mark if it changed again meanwhile.
+  `CalibreLibrary::flush_backups` waits for the writes; closing the library waits too, and
+  renaming books waits first so no backup lands in a folder being moved.
+- Bulk edits and backups load all the books they need in one query.
 
 ### Fixed
 

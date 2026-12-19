@@ -241,8 +241,7 @@ fn write(conn: &Connection, key: &str, value: &Value) -> Result<(), LibraryError
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::library::calibre::OpenMode;
-    use crate::library::calibre::test_support::empty_library;
+    use crate::library::calibre::test_support::{empty_library, read_only};
 
     fn stored(library: &CalibreLibrary, key: &str) -> String {
         library
@@ -366,14 +365,9 @@ mod tests {
     }
 
     #[test]
-    fn read_only_library_refuses_changes() -> Result<(), LibraryError> {
+    fn read_only_library_refuses_changes() {
         let library = empty_library();
-        let mut library = CalibreLibrary::from_connection(
-            library.conn,
-            library.root,
-            library.files,
-            OpenMode::ReadOnly,
-        )?;
+        let mut library = read_only(library);
 
         assert!(matches!(
             library.set_saved_search("x", Some("y")),
@@ -383,6 +377,5 @@ mod tests {
             library.set_user_categories(&[]),
             Err(LibraryError::ReadOnly)
         ));
-        Ok(())
     }
 }
