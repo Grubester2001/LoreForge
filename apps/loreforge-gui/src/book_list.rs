@@ -1,0 +1,458 @@
+//! The library's book list: a table of Calibre's standard columns that sorts by a click on a
+//! heading, narrows to a search, and lays out only the rows on screen, so 100,000 books scroll
+//! as smoothly as ten.
+
+use eframe::egui::{
+    self, Align, Color32, Label, Layout, RichText, Sense, Shape, Stroke, TextEdit, Ui, pos2, vec2,
+};
+use egui_extras::{Column as TableColumn, TableBuilder};
+use jiff::Timestamp;
+use jiff::tz::TimeZone;
+use loreforge_core::library::ids::BookId;
+use loreforge_core::library::listing::{Column, Direction, Listing, largest_file};
+use loreforge_core::library::model::Book;
+use loreforge_core::library::search::{Query, SearchContext};
+
+/// Bytes in one of the megabytes the size column shows (Calibre's MB are mebibytes).
+const BYTES_PER_MEGABYTE: f64 = 1024.0 * 1024.0;
+
+/// What the book list shows of an open library: which books, in what order, and which one is
+/// selected.
+#[derive(Debug)]
+pub struct BookList {
+    /// The listed books as positions into the library's books.
+    listing: Listing,
+    /// The text in the search field.
+    search: String,
+    /// Why the search text is not a valid search, if it is not.
+    search_error: Option<String>,
+    /// The book last clicked.
+    selected: Option<BookId>,
+    /// The zone dates are shown in.
+    time_zone: TimeZone,
+}
+
+/// An empty list, for while no library is open. (`TimeZone` has no default of its own, so this
+/// is written out rather than derived.)
+impl Default for BookList {
+    fn default() -> Self {
+        Self::new(&[])
+    }
+}
+
+impl BookList {
+    /// A list of every one of `books`, in the library's order, with no search and no selection.
+    ///
+    /// # Arguments
+    ///
+    /// * `books` - The open library's books; later calls must pass the same slice.
+    #[must_use]
+    pub fn new(books: &[Book]) -> Self {
+        Self {
+            listing: Listing::new(books),
+            search: String::new(),
+            search_error: None,
+            selected: None,
+            time_zone: TimeZone::system(),
+        }
+    }
+
+    /// How many books are listed (those matching the search).
+    #[must_use]
+    pub fn shown(&self) -> usize {
+        self.listing.rows().len()
+    }
+
+    /// Draw the search field and the table into `ui`.
+    ///
+    /// # Arguments
+    ///
+    /// * `ui` - The region to fill.
+    /// * `books` - The slice the list was made from.
+    pub fn show(&mut self, ui: &mut Ui, books: &[Book]) {
+        self.search_bar(ui, books);
+        ui.add_space(4.0);
+        self.table(ui, books);
+    }
+
+    /// The search field, and the reason the search is invalid if it is.
+    fn search_bar(&mut self, ui: &mut Ui, books: &[Book]) {
+        ui.horizontal(|ui| {
+            ui.label("Search");
+            let field = TextEdit::singleline(&mut self.search)
+                .hint_text("e.g. title:dune or tag:fiction")
+                .desired_width(f32::INFINITY);
+            // The field fills the row; an error message, if any, gets a row of its own.
+            if ui.add(field).changed() {
+                self.apply_search(books);
+            }
+        });
+        if let Some(error) = &self.search_error {
+            ui.colored_label(ui.visuals().error_fg_color, error);
+        }
+    }
+
+    /// List the books matching the search text. An invalid search keeps the previous list.
+    fn apply_search(&mut self, books: &[Book]) {
+        let text = self.search.trim();
+        if text.is_empty() {
+            self.search_error = None;
+            self.listing.filter(books, None, &SearchContext::now());
+            return;
+        }
+        match Query::parse(text) {
+            Ok(query) => {
+                self.search_error = None;
+                self.listing
+                    .filter(books, Some(&query), &SearchContext::now());
+            }
+            Err(error) => self.search_error = Some(error.to_string()),
+        }
+    }
+
+    /// The table: a heading per column and a row per listed book, of which only those on
+    /// screen are laid out.
+    fn table(&mut self, ui: &mut Ui, books: &[Book]) {
+        let row_height = ui.text_style_height(&egui::TextStyle::Body);
+        let mut clicked_heading = None;
+        let mut clicked_book = None;
+        let sort = self.listing.sort();
+
+        let mut builder = TableBuilder::new(ui)
+            .striped(true)
+            .resizable(true)
+            .sense(Sense::click())
+            .cell_layout(Layout::left_to_right(Align::Center));
+        for column in Column::ALL {
+            builder = builder.column(table_column(column));
+        }
+        builder
+            .header(row_height * 1.5, |mut header| {
+                for column in Column::ALL {
+                    header.col(|ui| {
+                        if heading(ui, column, sort) {
+                            clicked_heading = Some(column);
+                        }
+                    });
+                }
+            })
+            .body(|body| {
+                let rows = self.listing.rows();
+                // `rows` calls the closure only for the rows in view, with their indexes.
+                body.rows(row_height, rows.len(), |mut row| {
+                    let book = &books[rows[row.index()]];
+                    row.set_selected(self.selected == Some(book.id));
+                    for column in Column::ALL {
+                        row.col(|ui| {
+                            ui.add(
+                                Label::new(cell_text(book, column, &self.time_zone))
+                                    .selectable(false)
+                                    .truncate(),
+                            );
+                        });
+                    }
+                    if row.response().clicked() {
+                        clicked_book = Some(book.id);
+                    }
+                });
+            });
+
+        // The table borrowed the listing while drawing; changes wait until it is done.
+        if let Some(column) = clicked_heading {
+            self.listing.toggle_sort(books, column);
+        }
+        if clicked_book.is_some() {
+            self.selected = clicked_book;
+        }
+    }
+}
+
+/// How wide `column` starts out; the last column takes what is left.
+fn table_column(column: Column) -> TableColumn {
+    let width = match column {
+        Column::Title => 260.0,
+        Column::Authors => 160.0,
+        Column::Series | Column::Tags => 140.0,
+        Column::Publisher => 120.0,
+        Column::Added | Column::Published => 90.0,
+        Column::Size | Column::Rating => 70.0,
+    };
+    TableColumn::initial(width).at_least(30.0).clip(true)
+}
+
+/// Draw `column`'s heading, with a triangle pointing the sort direction if the table is sorted
+/// by it.
+///
+/// # Returns
+///
+/// Whether the heading was clicked.
+fn heading(ui: &mut Ui, column: Column, sort: Option<(Column, Direction)>) -> bool {
+    let response = ui.add(
+        Label::new(RichText::new(column.heading()).strong())
+            .selectable(false)
+            .sense(Sense::click()),
+    );
+    if let Some((_, direction)) = sort.filter(|(sorted, _)| *sorted == column) {
+        sort_arrow(ui, direction);
+    }
+    response.clicked()
+}
+
+/// Paint a small triangle pointing up for ascending and down for descending.
+fn sort_arrow(ui: &mut Ui, direction: Direction) {
+    let size = ui.text_style_height(&egui::TextStyle::Body) * 0.5;
+    let (rect, _) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
+    let (tip, base) = match direction {
+        Direction::Ascending => (rect.top(), rect.bottom()),
+        Direction::Descending => (rect.bottom(), rect.top()),
+    };
+    let points = vec![
+        pos2(rect.center().x, tip),
+        pos2(rect.right(), base),
+        pos2(rect.left(), base),
+    ];
+    let color: Color32 = ui.visuals().strong_text_color();
+    ui.painter()
+        .add(Shape::convex_polygon(points, color, Stroke::NONE));
+}
+
+/// What `book` shows in `column`.
+fn cell_text(book: &Book, column: Column, time_zone: &TimeZone) -> String {
+    match column {
+        Column::Title => book.title.clone(),
+        Column::Authors => book
+            .authors
+            .iter()
+            .map(|author| author.name.as_str())
+            .collect::<Vec<_>>()
+            .join(" & "),
+        Column::Added => date(book.added, time_zone, "%d %b %Y"),
+        Column::Size => megabytes(largest_file(book)),
+        Column::Rating => book
+            .rating
+            .map_or_else(String::new, |rating| stars(rating.half_stars())),
+        Column::Tags => book.tags.join(", "),
+        Column::Series => book.series.as_ref().map_or_else(String::new, |series| {
+            format!("{} [{}]", series.name, series_index(series.index))
+        }),
+        Column::Publisher => book.publisher.clone().unwrap_or_default(),
+        Column::Published => date(book.published, time_zone, "%b %Y"),
+    }
+}
+
+/// `moment` as a calendar date in `time_zone`, written with the strftime `pattern`; empty if
+/// there is none.
+fn date(moment: Option<Timestamp>, time_zone: &TimeZone, pattern: &str) -> String {
+    moment.map_or_else(String::new, |moment| {
+        time_zone.to_datetime(moment).strftime(pattern).to_string()
+    })
+}
+
+/// A size in bytes as megabytes with one decimal, as Calibre's size column shows it.
+fn megabytes(bytes: u64) -> String {
+    // `as f64` may round sizes beyond 2^53 bytes (8 PiB), far past any book.
+    #[allow(clippy::cast_precision_loss)]
+    let megabytes = bytes as f64 / BYTES_PER_MEGABYTE;
+    format!("{megabytes:.1}")
+}
+
+/// A rating in half stars as a number of stars: "4" or "4.5".
+fn stars(half_stars: u8) -> String {
+    let whole = half_stars / 2;
+    if half_stars.is_multiple_of(2) {
+        whole.to_string()
+    } else {
+        format!("{whole}.5")
+    }
+}
+
+/// A series position as Calibre writes it: whole numbers without a decimal point.
+fn series_index(index: f64) -> String {
+    if index.fract() == 0.0 {
+        format!("{index:.0}")
+    } else {
+        index.to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+    use loreforge_core::library::model::Rating;
+
+    use super::*;
+    use crate::library::LibraryState;
+    use crate::library::tests::{library_with, wait_until_loaded};
+
+    /// The books of a new library with `titles`.
+    fn books_titled(titles: &[&str]) -> Vec<Book> {
+        let folder = library_with(titles);
+        let mut state = LibraryState::open(folder.path().to_owned(), &egui::Context::default());
+        wait_until_loaded(&mut state);
+        state.books().expect("the library is open").to_vec()
+    }
+
+    /// `count` copies of one real book titled "Book 0", "Book 1", ...
+    fn many_books(count: usize) -> Vec<Book> {
+        let template = books_titled(&["template"]).remove(0);
+        (0..count)
+            .map(|number| {
+                let mut book = template.clone();
+                book.id = BookId::new(i64::try_from(number).expect("small count") + 1);
+                book.title = format!("Book {number}");
+                book.title_sort.clone_from(&book.title);
+                book
+            })
+            .collect()
+    }
+
+    /// A harness drawing a book list of `books`.
+    fn harness(books: Vec<Book>) -> Harness<'static, (BookList, Vec<Book>)> {
+        let list = BookList::new(&books);
+        let mut harness = Harness::new_ui_state(
+            |ui, (list, books): &mut (BookList, Vec<Book>)| list.show(ui, books),
+            (list, books),
+        );
+        harness.run();
+        harness
+    }
+
+    /// Click into the search field and type `text`.
+    fn search(harness: &mut Harness<'_, (BookList, Vec<Book>)>, text: &str) {
+        harness
+            .get_by_role(egui::accesskit::Role::TextInput)
+            .click();
+        harness.run();
+        harness
+            .get_by_role(egui::accesskit::Role::TextInput)
+            .type_text(text);
+        harness.run();
+    }
+
+    fn listed_titles(harness: &Harness<'_, (BookList, Vec<Book>)>) -> Vec<String> {
+        let (list, books) = harness.state();
+        list.listing
+            .rows()
+            .iter()
+            .map(|&row| books[row].title.clone())
+            .collect()
+    }
+
+    #[test]
+    fn every_book_is_listed_under_the_standard_headings() {
+        let harness = harness(books_titled(&["Dune", "Emma"]));
+
+        for column in Column::ALL {
+            harness.get_by_label(column.heading());
+        }
+        harness.get_by_label("Dune");
+        harness.get_by_label("Emma");
+        assert_eq!(harness.state().0.shown(), 2);
+    }
+
+    #[test]
+    fn clicking_a_heading_sorts_and_clicking_again_reverses() {
+        let mut harness = harness(books_titled(&["Emma", "Dune", "Walden"]));
+
+        harness.get_by_label("Title").click();
+        harness.run();
+        assert_eq!(listed_titles(&harness), ["Dune", "Emma", "Walden"]);
+
+        harness.get_by_label("Title").click();
+        harness.run();
+        assert_eq!(listed_titles(&harness), ["Walden", "Emma", "Dune"]);
+        assert_eq!(
+            harness.state().0.listing.sort(),
+            Some((Column::Title, Direction::Descending))
+        );
+    }
+
+    #[test]
+    fn clicking_a_row_selects_its_book() {
+        let mut harness = harness(books_titled(&["Dune", "Emma"]));
+        let emma = harness
+            .state()
+            .1
+            .iter()
+            .find(|book| book.title == "Emma")
+            .map(|b| b.id);
+
+        harness.get_by_label("Emma").click();
+        harness.run();
+
+        assert_eq!(harness.state().0.selected, emma);
+    }
+
+    #[test]
+    fn typing_a_search_narrows_the_list() {
+        let mut harness = harness(books_titled(&["Dune", "Emma", "Children of Dune"]));
+
+        search(&mut harness, "title:dune");
+
+        let mut titles = listed_titles(&harness);
+        titles.sort();
+        assert_eq!(titles, ["Children of Dune", "Dune"]);
+        assert!(harness.query_by_label("Emma").is_none());
+    }
+
+    #[test]
+    fn an_invalid_search_is_explained_and_keeps_the_list() {
+        let mut harness = harness(books_titled(&["Dune", "Emma"]));
+
+        search(&mut harness, "title:dune or");
+
+        let error = harness
+            .state()
+            .0
+            .search_error
+            .clone()
+            .expect("the search is invalid");
+        harness.get_by_label(&error);
+        assert_eq!(harness.state().0.shown(), 2);
+
+        // Clearing the field lists everything again.
+        let (list, books) = harness.state_mut();
+        list.search.clear();
+        list.apply_search(books);
+        harness.run();
+        assert!(harness.state().0.search_error.is_none());
+        assert_eq!(harness.state().0.shown(), 2);
+    }
+
+    #[test]
+    fn only_the_rows_on_screen_are_laid_out() {
+        let mut harness = harness(many_books(100_000));
+
+        harness.get_by_label("Book 0");
+        assert!(harness.query_by_label("Book 50000").is_none());
+
+        // Sorting by title descending brings the last title to the top.
+        harness.get_by_label("Title").click();
+        harness.run();
+        harness.get_by_label("Title").click();
+        harness.run();
+        harness.get_by_label("Book 99999");
+        assert_eq!(harness.state().0.shown(), 100_000);
+    }
+
+    #[test]
+    fn cells_read_like_calibre() {
+        let mut book = books_titled(&["Dune"]).remove(0);
+        book.rating = Rating::from_half_stars(9);
+        book.tags = vec!["Fiction".to_owned(), "Classic".to_owned()];
+        let zone = TimeZone::UTC;
+
+        assert_eq!(cell_text(&book, Column::Authors, &zone), "Test Author");
+        assert_eq!(cell_text(&book, Column::Rating, &zone), "4.5");
+        assert_eq!(cell_text(&book, Column::Tags, &zone), "Fiction, Classic");
+        assert_eq!(megabytes(3 * 1024 * 1024 / 2), "1.5");
+        assert_eq!(stars(8), "4");
+        assert_eq!(series_index(2.0), "2");
+        assert_eq!(series_index(2.5), "2.5");
+        let moment: Timestamp = "2024-03-05T12:00:00Z".parse().expect("valid time");
+        assert_eq!(date(Some(moment), &zone, "%d %b %Y"), "05 Mar 2024");
+        assert_eq!(date(Some(moment), &zone, "%b %Y"), "Mar 2024");
+        assert_eq!(date(None, &zone, "%b %Y"), "");
+    }
+}

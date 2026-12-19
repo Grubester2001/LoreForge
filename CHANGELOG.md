@@ -79,6 +79,16 @@ All notable changes to LoreForge are recorded here. The format follows
   chosen with File > Open Library (the system's folder picker, through `rfd`). The library loads
   on a background thread while the window keeps drawing; the window then shows the library's
   name and book count (also in the status bar), or why it could not be opened.
+- The desktop app lists the library's books in a table of Calibre's standard columns (title,
+  authors, date added, size, rating, tags, series, publisher, published). Clicking a heading
+  sorts by it (dates, sizes and ratings newest or largest first, then the other way on a second
+  click; ties keep the previous order), a click selects a book, and the search field narrows the
+  list with Calibre's search language as you type, explaining an invalid search. Only the rows
+  on screen are laid out, so 100,000 books scroll as smoothly as ten; the status bar shows
+  "M of N books" while a search hides some.
+- `loreforge_core::library::listing::Listing`: the sorted, filtered book list behind the table,
+  holding positions rather than books and sorting on every core. With 100,000 books a sort takes
+  1.2 to 2.9 ms and a search 0.5 ms.
 - App icon embedded in the Windows executable along with version information, set as the
   window icon on every platform, and shipped with a Linux `.desktop` entry.
 - Structured logging through `tracing`, configured by `LOREFORGE_LOG`, with automatic redaction

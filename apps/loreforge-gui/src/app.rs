@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 use eframe::egui::{self, CentralPanel, MenuBar, Panel, Ui};
 
+use crate::book_list::BookList;
 use crate::library::LibraryState;
 use crate::theme::Theme;
 
@@ -20,6 +21,8 @@ pub struct LoreForgeApp {
     applied_theme: Option<Theme>,
     /// The library shown, if any.
     library: LibraryState,
+    /// What the book list shows of the open library.
+    book_list: BookList,
 }
 
 impl LoreForgeApp {
@@ -49,7 +52,11 @@ impl LoreForgeApp {
             self.applied_theme = Some(self.theme);
         }
         apply_scroll_zoom(&ctx);
-        self.library.poll();
+        if self.library.poll()
+            && let Some(books) = self.library.books()
+        {
+            self.book_list = BookList::new(books);
+        }
 
         Panel::top("menu_bar").show(ui, |ui| {
             MenuBar::new().ui(ui, |ui| {
@@ -64,7 +71,7 @@ impl LoreForgeApp {
         Panel::bottom("status_bar").show(ui, |ui| {
             ui.horizontal(|ui| {
                 if let Some(books) = self.library.books() {
-                    ui.label(book_count(books.len()));
+                    ui.label(shown_count(self.book_list.shown(), books.len()));
                     ui.separator();
                 }
                 ui.label(format!("Zoom {:.0}%", ctx.zoom_factor() * 100.0));
@@ -102,7 +109,7 @@ impl LoreForgeApp {
             }
             LibraryState::Open(loaded) => {
                 ui.heading(library_name(loaded.library.root()));
-                ui.label(book_count(loaded.books.len()));
+                self.book_list.show(ui, &loaded.books);
             }
             LibraryState::Failed { root, message } => {
                 ui.heading("The library could not be opened");
@@ -141,6 +148,15 @@ fn book_count(count: usize) -> String {
         "1 book".to_owned()
     } else {
         format!("{count} books")
+    }
+}
+
+/// "N books", or "M of N books" while a search hides some.
+fn shown_count(shown: usize, total: usize) -> String {
+    if shown == total {
+        book_count(total)
+    } else {
+        format!("{shown} of {}", book_count(total))
     }
 }
 
@@ -219,8 +235,9 @@ mod tests {
 
         let name = library_name(folder.path());
         harness.get_by_label(&name);
-        // The count shows in the central panel and in the status bar.
-        assert_eq!(harness.get_all_by_label("2 books").count(), 2);
+        harness.get_by_label("2 books");
+        harness.get_by_label("Dune");
+        harness.get_by_label("Emma");
     }
 
     #[test]
@@ -239,6 +256,8 @@ mod tests {
         assert_eq!(book_count(0), "0 books");
         assert_eq!(book_count(1), "1 book");
         assert_eq!(book_count(12_000), "12000 books");
+        assert_eq!(shown_count(5, 5), "5 books");
+        assert_eq!(shown_count(2, 5), "2 of 5 books");
     }
 
     #[test]

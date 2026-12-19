@@ -20,6 +20,8 @@ workspace = true
 anyhow = "1"
 dotenvy = "0.15"
 eframe = "0.38"
+egui_extras = { version = "0.38", default-features = false }
+jiff = "1"
 loreforge-core = { version = "0.1.0", path = "../../crates/loreforge-core" }
 # The system folder picker (on Linux through the desktop portal, so no GTK is needed).
 rfd = "0.18"

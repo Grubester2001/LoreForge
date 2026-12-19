@@ -93,9 +93,13 @@ impl LibraryState {
 
     /// Take the background thread's outcome if it has arrived, moving from
     /// [`LibraryState::Loading`] to [`LibraryState::Open`] or [`LibraryState::Failed`].
-    pub fn poll(&mut self) {
+    ///
+    /// # Returns
+    ///
+    /// Whether a library has just opened.
+    pub fn poll(&mut self) -> bool {
         let Self::Loading { root, outcome } = self else {
-            return;
+            return false;
         };
         let next = match outcome.try_recv() {
             Ok(Ok(loaded)) => Self::Open(Box::new(loaded)),
@@ -103,13 +107,14 @@ impl LibraryState {
                 root: root.clone(),
                 message,
             },
-            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Empty) => return false,
             Err(TryRecvError::Disconnected) => Self::Failed {
                 root: root.clone(),
                 message: "the loading thread stopped unexpectedly".to_owned(),
             },
         };
         *self = next;
+        matches!(self, Self::Open(_))
     }
 
     /// The open library's books, or `None` while no library is open.
@@ -191,7 +196,7 @@ pub mod tests {
         let deadline = Instant::now() + Duration::from_secs(10);
         while matches!(state, LibraryState::Loading { .. }) && Instant::now() < deadline {
             thread::sleep(Duration::from_millis(10));
-            state.poll();
+            let _opened = state.poll();
         }
     }
 

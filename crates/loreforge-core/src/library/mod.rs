@@ -5,6 +5,7 @@
 pub mod calibre;
 pub mod ids;
 pub mod import;
+pub mod listing;
 pub mod model;
 pub mod search;
 pub mod sort;

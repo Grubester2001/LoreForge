@@ -22,6 +22,7 @@ use loreforge_core::library::calibre::{
 };
 use loreforge_core::library::ids::BookId;
 use loreforge_core::library::import::{FileNamePattern, NewBook};
+use loreforge_core::library::listing::{Column, Direction, Listing};
 use loreforge_core::library::model::{CategoryItem, UserCategory};
 use loreforge_core::library::search::{Query, SearchContext, SearchDefinitions, search};
 use rusqlite::{Connection, params};
@@ -239,6 +240,8 @@ fn bench_load_library(c: &mut Criterion) {
         b.iter(|| black_box(search(&books, &query, &context)));
     });
 
+    bench_listing(&mut group, &books, &context);
+
     group.bench_function("duplicate_check_one_book", |b| {
         b.iter(|| {
             let outcomes = writable
@@ -250,6 +253,40 @@ fn bench_load_library(c: &mut Criterion) {
     });
     bench_bulk_edit_and_file_names(&mut group, &mut writable, &books, folder.path());
     group.finish();
+}
+
+/// The book list: a click on a heading sorts all 100,000 books, and a search filters them.
+fn bench_listing(
+    group: &mut criterion::BenchmarkGroup<'_, criterion::measurement::WallTime>,
+    books: &[loreforge_core::library::model::Book],
+    context: &SearchContext,
+) {
+    for column in [
+        Column::Title,
+        Column::Authors,
+        Column::Series,
+        Column::Added,
+    ] {
+        group.bench_function(
+            format!("listing_sort_100k_by_{column:?}").to_lowercase(),
+            |b| {
+                let mut listing = Listing::new(books);
+                b.iter(|| {
+                    listing.sort_by(books, column, Direction::Ascending);
+                    black_box(listing.rows().len())
+                });
+            },
+        );
+    }
+    let query = Query::parse("tag:tag7").expect("valid query");
+    group.bench_function("listing_filter_100k_sorted_by_title", |b| {
+        let mut listing = Listing::new(books);
+        listing.sort_by(books, Column::Title, Direction::Ascending);
+        b.iter(|| {
+            listing.filter(books, Some(&query), context);
+            black_box(listing.rows().len())
+        });
+    });
 }
 
 /// Tagging 1,000 books in one bulk edit, and reading metadata from 1,000 file names.
