@@ -7,6 +7,7 @@
 // app. `cfg_attr` applies the attribute only when the condition holds.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod add_books;
 mod app;
 mod book_list;
 mod cover_grid;
@@ -14,6 +15,7 @@ mod covers;
 mod details;
 mod display;
 mod edit_dialog;
+mod jobs;
 mod library;
 mod tag_browser;
 mod theme;

@@ -105,6 +105,13 @@ All notable changes to LoreForge are recorded here. The format follows
   rating and description. Only the fields changed are saved, together, and the list, tag
   browser and details show the new values at once; a value that cannot be read (a series
   number that is not a number, say) is explained and nothing is saved.
+- Background jobs with a jobs panel (the "Jobs: N" button in the status bar): each job shows
+  its progress, elapsed time and outcome, can be stopped between steps, and finished jobs can
+  be cleared.
+- File > Add Books adds books as a job: files differing only in extension make one book, their
+  metadata is read on every core, and books already in the library are skipped. The job uses
+  its own connection to the library, so the window stays responsive, and the new books appear
+  in the list and tag browser when it finishes.
 - `CalibreLibrary::edit_book` saves a `BookEdit` of any of a book's standard fields in one
   transaction, renaming its folder and rewriting its backup once.
 - `loreforge_core::library::listing::Listing`: the sorted, filtered book list behind the table,

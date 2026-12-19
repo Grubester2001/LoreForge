@@ -8,10 +8,12 @@ use loreforge_core::library::calibre::BookEdit;
 use loreforge_core::library::categories::categories;
 use loreforge_core::library::ids::BookId;
 
+use crate::add_books::{AddedBooks, add_books};
 use crate::book_list::BookList;
 use crate::covers::CoverCache;
 use crate::details;
 use crate::edit_dialog::{Decision, EditDialog};
+use crate::jobs::Jobs;
 use crate::library::{LibraryState, describe};
 use crate::tag_browser::TagBrowser;
 use crate::theme::Theme;
@@ -37,6 +39,15 @@ pub struct LoreForgeApp {
     covers: CoverCache,
     /// The metadata editor, while it is open.
     edit_dialog: Option<EditDialog>,
+    /// Background jobs, and the panel listing them.
+    jobs: Jobs<JobOutput>,
+}
+
+/// What a finished job hands back to the window.
+#[derive(Debug)]
+enum JobOutput {
+    /// Books were added to a library.
+    BooksAdded(AddedBooks),
 }
 
 impl LoreForgeApp {
@@ -75,12 +86,22 @@ impl LoreForgeApp {
             self.edit_dialog = None;
         }
         self.covers.begin_frame(&ctx);
+        for (_, output) in self.jobs.poll() {
+            self.apply(output);
+        }
 
         Panel::top("menu_bar").show(ui, |ui| {
             MenuBar::new().ui(ui, |ui| {
                 ui.menu_button("File", |ui| {
                     if ui.button("Open Library…").clicked() {
                         self.choose_library(&ctx);
+                    }
+                    let open = matches!(self.library, LibraryState::Open(_));
+                    if ui
+                        .add_enabled(open, egui::Button::new("Add Books…"))
+                        .clicked()
+                    {
+                        self.choose_books(&ctx);
                     }
                 });
                 ui.menu_button("View", |ui| self.view_menu(ui));
@@ -93,6 +114,13 @@ impl LoreForgeApp {
                     ui.separator();
                 }
                 ui.label(format!("Zoom {:.0}%", ctx.zoom_factor() * 100.0));
+                ui.separator();
+                if ui
+                    .button(format!("Jobs: {}", self.jobs.running()))
+                    .clicked()
+                {
+                    self.jobs.toggle_panel();
+                }
             });
         });
         if let LibraryState::Open(loaded) = &self.library {
@@ -120,6 +148,66 @@ impl LoreForgeApp {
         }
         CentralPanel::default().show(ui, |ui| self.library_view(ui));
         self.edit_dialog_frame(&ctx);
+        self.jobs.show_panel(&ctx);
+    }
+
+    /// Start a job adding the books made of `files` to the open library.
+    ///
+    /// # Arguments
+    ///
+    /// * `files` - The book files; files differing only in extension make one book.
+    /// * `ctx` - The window's egui context, redrawn as the job progresses.
+    pub fn add_books(&mut self, files: Vec<PathBuf>, ctx: &egui::Context) {
+        let LibraryState::Open(loaded) = &self.library else {
+            return;
+        };
+        let root = loaded.library.root().to_owned();
+        let name = match files.len() {
+            1 => "Add 1 file".to_owned(),
+            count => format!("Add {count} files"),
+        };
+        self.jobs.spawn(name, ctx, move |job| {
+            add_books(&root, files, job).map(|done| crate::jobs::Done {
+                summary: done.summary,
+                output: JobOutput::BooksAdded(done.output),
+            })
+        });
+    }
+
+    /// Ask for book files with the system's file picker, and add them.
+    fn choose_books(&mut self, ctx: &egui::Context) {
+        if let Some(files) = rfd::FileDialog::new().set_title("Add books").pick_files() {
+            self.add_books(files, ctx);
+        }
+    }
+
+    /// Act on a finished job's result.
+    fn apply(&mut self, output: JobOutput) {
+        match output {
+            JobOutput::BooksAdded(added) => self.show_added(&added),
+        }
+    }
+
+    /// Load books a job added and show them, if their library is still the open one.
+    fn show_added(&mut self, added: &AddedBooks) {
+        let LibraryState::Open(loaded) = &mut self.library else {
+            return;
+        };
+        if loaded.library.root() != added.root || added.ids.is_empty() {
+            return;
+        }
+        for &id in &added.ids {
+            match loaded.library.book(id) {
+                Ok(book) => loaded.books.push(book),
+                Err(error) => {
+                    let error = describe(&error);
+                    tracing::warn!(book = id.get(), %error, "added book not loaded");
+                }
+            }
+        }
+        loaded.categories = categories(&loaded.books);
+        self.tag_browser.refresh(&loaded.categories);
+        self.book_list.refresh(&loaded.books);
     }
 
     /// Draw the metadata editor if it is open, and save or close it as decided.
@@ -391,6 +479,32 @@ mod tests {
             .get_all_by_label("Dune Messiah")
             .next()
             .expect("shown");
+    }
+
+    #[test]
+    fn added_books_appear_in_the_list() {
+        let folder = crate::library::tests::library_with(&["Dune"]);
+        let inbox = tempfile::tempdir().expect("temp dir");
+        let file = inbox.path().join("Emma.txt");
+        std::fs::write(&file, "Emma").expect("write a book");
+        let mut harness = harness();
+        open_and_wait(&mut harness, folder.path());
+
+        let ctx = harness.ctx.clone();
+        harness.state_mut().add_books(vec![file], &ctx);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while harness.state().jobs.running() > 0 && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            harness.step();
+        }
+        harness.step();
+        harness.run();
+
+        harness.get_by_label("2 books");
+        harness.get_by_label("Emma");
+        harness.get_by_label("Jobs: 0").click();
+        harness.run();
+        harness.get_by_label("Added 1 book");
     }
 
     #[test]
