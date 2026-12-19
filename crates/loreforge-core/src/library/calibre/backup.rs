@@ -426,6 +426,13 @@ mod tests {
     fn a_change_made_while_writing_keeps_the_mark() -> Result<(), LibraryError> {
         let (mut library, files) = library_with_dune();
         library.set_tags(BOOK, &["scifi"])?;
+        library.flush_backups()?;
+        // Queue the book's backup directly, so nothing collects its outcome yet (a change
+        // would collect it as soon as the writer finished, which can be before it returns).
+        library
+            .conn
+            .execute("INSERT INTO metadata_dirtied (book) VALUES (1)", [])?;
+        library.queue_backups(&[BOOK])?;
         // Another program changes the book before the backup's mark is cleared.
         library.conn.execute(
             "UPDATE books SET last_modified = '2030-01-01 00:00:00+00:00' WHERE id = 1",
