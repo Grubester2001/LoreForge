@@ -191,6 +191,14 @@ pub mod tests {
         folder
     }
 
+    /// A new library with `titles`, loaded, with the folder that holds it (deleted when the
+    /// folder value is dropped, so keep it alive alongside).
+    pub fn loaded_with(titles: &[&str]) -> (tempfile::TempDir, LoadedLibrary) {
+        let folder = library_with(titles);
+        let loaded = load(folder.path()).expect("load the library");
+        (folder, loaded)
+    }
+
     /// Poll `state` until it has stopped loading, for at most ten seconds.
     pub fn wait_until_loaded(state: &mut LibraryState) {
         let deadline = Instant::now() + Duration::from_secs(10);

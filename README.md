@@ -19,7 +19,7 @@ merging the matches the way Calibre does. Books can be edited in bulk, and metad
 file names with Calibre-style patterns when books are added, together with the metadata and cover
 inside each file. Bulk edits include Calibre's search and replace, with regular expressions. Phase 3
 (desktop app) has started: the app opens a Calibre library in the background and lists its books
-in a sortable, searchable table that stays smooth at 100,000 books. The roadmap and checklist live in the shared LoreForge Roadmap & Checklist document.
+in a sortable, searchable table or a grid of covers, both smooth at 100,000 books. The roadmap and checklist live in the shared LoreForge Roadmap & Checklist document.
 
 ## Platforms
 

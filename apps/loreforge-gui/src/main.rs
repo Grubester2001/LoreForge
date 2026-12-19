@@ -9,6 +9,8 @@
 
 mod app;
 mod book_list;
+mod cover_grid;
+mod covers;
 mod library;
 mod theme;
 

@@ -86,6 +86,11 @@ All notable changes to LoreForge are recorded here. The format follows
   list with Calibre's search language as you type, explaining an invalid search. Only the rows
   on screen are laid out, so 100,000 books scroll as smoothly as ten; the status bar shows
   "M of N books" while a search hides some.
+- A cover grid beside the table (switch with Table / Grid above the list): each listed book's
+  cover with its title beneath, as many to a row as fit, sorted from a menu with a button that
+  reverses the order. Covers are decoded into thumbnails on background threads, only for the
+  rows on screen and at most 16 at a time, and at most 384 thumbnails are kept, the ones drawn
+  longest ago dropped first; books without a cover show their title on a blank one.
 - `loreforge_core::library::listing::Listing`: the sorted, filtered book list behind the table,
   holding positions rather than books and sorting on every core. With 100,000 books a sort takes
   1.2 to 2.9 ms and a search 0.5 ms.

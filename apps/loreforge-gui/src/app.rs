@@ -109,7 +109,7 @@ impl LoreForgeApp {
             }
             LibraryState::Open(loaded) => {
                 ui.heading(library_name(loaded.library.root()));
-                self.book_list.show(ui, &loaded.books);
+                self.book_list.show(ui, loaded);
             }
             LibraryState::Failed { root, message } => {
                 ui.heading("The library could not be opened");
