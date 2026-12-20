@@ -7,6 +7,10 @@
 
 use blitz_dom::{BaseDocument, NodeId};
 
+#[cfg(test)]
+use crate::text::fold;
+use crate::text::{SearchHit, find, fold_char, hits};
+
 /// Elements whose text is not shown in the page.
 const HIDDEN: [&str; 5] = ["head", "script", "style", "template", "noscript"];
 /// Elements that start a new line: a break between their text and their neighbours' reads as a
@@ -35,8 +39,6 @@ const BLOCKS: [&str; 22] = [
     "td",
     "tr",
 ];
-/// Characters of context shown on each side of a match.
-const CONTEXT: usize = 40;
 /// Characters that end a sentence when white space or the end of the block follows them.
 const SENTENCE_ENDS: [char; 5] = ['.', '!', '?', '\u{2026}', '\u{203c}'];
 /// Characters that may follow a sentence's end and belong to it: closing quotes and brackets.
@@ -45,17 +47,6 @@ const CLOSERS: [char; 8] = [
 ];
 /// Most characters in a sentence; a longer run without an end is cut at a space.
 const LONGEST_SENTENCE: usize = 500;
-
-/// A match of a search in a book.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SearchHit {
-    /// The section (a page of the spine) it is in.
-    pub section: usize,
-    /// Which match in the section it is, counting from 0.
-    pub occurrence: usize,
-    /// The match with some text either side, `...` marking where the context was cut.
-    pub snippet: String,
-}
 
 /// The text of a page, as searched.
 pub(super) struct PageText {
@@ -218,25 +209,6 @@ impl PageText {
         Some((node, byte + self.chars[last].len_utf8()))
     }
 
-    /// Where each match of `query` (already folded, see [`fold`]) starts, in order, not
-    /// overlapping.
-    pub(super) fn matches(&self, query: &[char]) -> Vec<usize> {
-        let mut found = Vec::new();
-        if query.is_empty() {
-            return found;
-        }
-        let mut index = 0;
-        while index + query.len() <= self.folded.len() {
-            if self.folded[index..index + query.len()] == *query {
-                found.push(index);
-                index += query.len();
-            } else {
-                index += 1;
-            }
-        }
-        found
-    }
-
     /// The text node holding the character at `index`, which is not white space, and the byte
     /// offset of that character in the node's text.
     pub(super) fn point_at(
@@ -261,51 +233,16 @@ impl PageText {
             .map(|(byte, _)| (node, byte))
     }
 
-    /// The match of `length` characters at `start`, with [`CONTEXT`] characters either side.
-    fn snippet(&self, start: usize, length: usize) -> String {
-        let from = start.saturating_sub(CONTEXT);
-        let to = (start + length + CONTEXT).min(self.chars.len());
-        let mut snippet = String::with_capacity(to - from + 6);
-        if from > 0 {
-            snippet.push_str("...");
-        }
-        snippet.extend(self.chars[from..to].iter());
-        if to < self.chars.len() {
-            snippet.push_str("...");
-        }
-        snippet.trim().to_owned()
+    /// Where each match of `query` (already folded, see [`fold`]) starts, in order, not
+    /// overlapping.
+    pub(super) fn matches(&self, query: &[char]) -> Vec<usize> {
+        find(&self.folded, query)
     }
 
     /// The matches of `query` (already folded) in this text, as hits in `section`.
     pub(super) fn hits(&self, query: &[char], section: usize) -> Vec<SearchHit> {
-        self.matches(query)
-            .into_iter()
-            .enumerate()
-            .map(|(occurrence, start)| SearchHit {
-                section,
-                occurrence,
-                snippet: self.snippet(start, query.len()),
-            })
-            .collect()
+        hits(&self.chars, &self.folded, query, section)
     }
-}
-
-/// `query` as matched: white space collapsed and trimmed, each character in lower case.
-pub(super) fn fold(query: &str) -> Vec<char> {
-    let mut folded: Vec<char> = Vec::with_capacity(query.len());
-    for word in query.split_whitespace() {
-        if !folded.is_empty() {
-            folded.push(' ');
-        }
-        folded.extend(word.chars().map(fold_char));
-    }
-    folded
-}
-
-/// `character` in lower case, as one character (the first, for the few that lower to several,
-/// so positions in the folded text match the original's).
-fn fold_char(character: char) -> char {
-    character.to_lowercase().next().unwrap_or(character)
 }
 
 #[cfg(test)]

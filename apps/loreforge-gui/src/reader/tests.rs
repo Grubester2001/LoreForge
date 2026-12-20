@@ -886,3 +886,89 @@ fn stopping_silences_the_voice_and_starting_again_begins_at_the_view() {
     wait_for(&mut harness, move |_| said.borrow().len() == 2);
     assert_eq!(*voice.said.borrow(), ["One.", "One."]);
 }
+
+/// Write a two-page PDF at `path`: "Hello world" in 24-point Helvetica near the top of the first
+/// page (US Letter), and "Find the needle here" near the foot of the second, which is very tall.
+fn write_pdf(path: &std::path::Path) {
+    let page = |height: u32, content: &str| {
+        format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 {height}] /Contents {content} 0 R \
+             /Resources << /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> \
+             >> >> >>"
+        )
+    };
+    let stream = |text: &str| format!("<< /Length {} >>\nstream\n{text}\nendstream", text.len());
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>".to_owned(),
+        page(792, "5"),
+        page(3000, "6"),
+        stream("BT /F1 24 Tf 72 700 Td (Hello world) Tj ET"),
+        stream("BT /F1 24 Tf 72 100 Td (Find the needle here) Tj ET"),
+    ];
+    std::fs::write(path, super::pdf_builder::pdf_from_objects(&objects)).expect("write the PDF");
+}
+
+#[test]
+fn a_pdf_is_searched_and_its_matches_lead_to_their_page() {
+    let folder = tempfile::tempdir().expect("a temporary folder");
+    let path = folder.path().join("book.pdf");
+    write_pdf(&path);
+    let mut harness = harness_for(path, Theme::Dark, None);
+    settle(&mut harness);
+
+    "NEEDLE".clone_into(&mut harness.state_mut().search_query);
+    harness.get_by_label("Find").click();
+    wait_for(&mut harness, |reader| {
+        reader
+            .search
+            .as_ref()
+            .is_some_and(|search| search.hits.is_some())
+    });
+    harness.get_by_label("1 match for \"NEEDLE\"");
+    harness.get_by_label("Find the needle here").click();
+    settle(&mut harness);
+
+    let (page, scroll) = drawn(&harness);
+    assert_eq!(page, 1);
+    let shown = harness.state().shown().expect("drawn");
+    assert_eq!(
+        scroll,
+        shown.height - shown.window.height,
+        "the match is at the foot of the page"
+    );
+}
+
+#[test]
+fn text_on_a_pdf_page_is_chosen_and_highlighted() {
+    let folder = tempfile::tempdir().expect("a temporary folder");
+    let path = folder.path().join("book.pdf");
+    write_pdf(&path);
+    let store = Store::new();
+    let mut harness = harness_for(path, Theme::Dark, Some(store.annotations()));
+    settle(&mut harness);
+
+    // The page is drawn 800 pixels wide, 1.31 to the point: the line sits about 96 to 127
+    // pixels down and starts 94 in.
+    drag_over_page(&mut harness, vec2(90.0, 110.0), vec2(300.0, 110.0));
+    let chosen = harness.state().chosen.as_ref().expect("chosen");
+    assert_eq!(chosen.selection.text, "Hello world");
+    harness.get_by_label("Green").click();
+    harness.step();
+    wait_for(&mut harness, |reader| {
+        reader
+            .page
+            .as_ref()
+            .is_some_and(|page| page.marks.len() == 1)
+    });
+
+    let saved = store
+        .annotations()
+        .highlights()
+        .expect("read the highlights");
+    assert_eq!(saved.len(), 1);
+    assert_eq!(
+        (saved[0].start.as_str(), saved[0].end.as_str()),
+        ("/0", "/11")
+    );
+}

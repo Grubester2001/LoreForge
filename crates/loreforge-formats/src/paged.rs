@@ -6,6 +6,7 @@
 use image::RgbImage;
 
 use crate::FormatError;
+use crate::text::{FixedText, SearchHit};
 use crate::toc::TocEntry;
 
 /// A book of fixed pages that can be drawn one at a time.
@@ -29,6 +30,34 @@ pub trait PagedBook {
     /// [`FormatError::Invalid`] if there is no such page, and a format's own errors if the
     /// page cannot be read or drawn.
     fn draw_page(&mut self, index: usize, width: u32) -> Result<RgbImage, FormatError>;
+
+    /// Whether the book's pages may carry text to search and mark (a PDF's may; a comic's are
+    /// pictures).
+    fn has_text(&self) -> bool {
+        false
+    }
+
+    /// The text of the page at `index`, each character with its box; empty unless the format
+    /// carries text.
+    ///
+    /// # Errors
+    ///
+    /// [`FormatError::Invalid`] if there is no such page.
+    fn page_text(&mut self, index: usize) -> Result<FixedText, FormatError> {
+        let _ = index;
+        Ok(FixedText::default())
+    }
+
+    /// The matches of `query` in the book, in reading order (see [`FixedText::hits`]); none
+    /// unless the format carries text.
+    ///
+    /// # Errors
+    ///
+    /// A format's own errors if its pages cannot be read.
+    fn search(&mut self, query: &str) -> Result<Vec<SearchHit>, FormatError> {
+        let _ = query;
+        Ok(Vec::new())
+    }
 
     /// The book's table of contents, in reading order; none unless the format has one.
     fn table_of_contents(&self) -> Vec<TocEntry> {

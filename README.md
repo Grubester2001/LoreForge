@@ -66,8 +66,8 @@ cargo build --release -p loreforge-gui # optimized binary: target/release/lorefo
   book, Left and Right for the previous and next chapter (or page), and Home and End for the
   start and end of a chapter. "Contents" shows the table of contents, "Bookmarks" the bookmarks
   ("Add bookmark" saves one where you are), "Highlights" the highlights and their notes, and
-  "Find in book" (Ctrl+F) searches an EPUB. Drag over an EPUB's text to highlight it, add a
-  note or copy it. "Appearance" changes an EPUB's font, line spacing, margins and page colours
+  "Find in book" (Ctrl+F) searches an EPUB or a PDF. Drag over an EPUB's or a PDF's text to
+  highlight it, add a note or copy it. "Appearance" changes an EPUB's font, line spacing, margins and page colours
   (Sepia, Dark and more), kept for every book with the text size. "Read aloud" reads an EPUB
   with the system's voice from the top of the page, outlining each sentence as it is read. A book opens where you
   stopped reading, the toolbar shows how far through it

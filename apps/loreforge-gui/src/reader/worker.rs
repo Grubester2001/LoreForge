@@ -15,6 +15,7 @@ use loreforge_formats::pdf::Document;
 use loreforge_formats::render::{
     LaidOutPage, PageStyle, SearchHit, Selection, Sentence, TextRect, Window,
 };
+use loreforge_formats::text::FixedText;
 use loreforge_formats::toc::{Anchor, TocEntry};
 
 /// Where in a section to show.
@@ -158,10 +159,12 @@ pub enum Layout {
 #[derive(Debug)]
 pub enum Reply {
     /// The book is open, with this many sections, shaped so, and this table of contents; each
-    /// section weighs `weights` of the book (its size in bytes, or 1 for each fixed page).
+    /// section weighs `weights` of the book (its size in bytes, or 1 for each fixed page). `text`
+    /// says whether its pages carry text to search and mark (comics do not).
     Opened {
         sections: usize,
         layout: Layout,
+        text: bool,
         contents: Vec<TocEntry>,
         weights: Vec<u64>,
     },
@@ -241,8 +244,12 @@ enum OpenBook {
         Book<std::io::BufReader<std::fs::File>>,
         Option<(usize, PageStyle, Box<LaidOutPage>)>,
     ),
-    /// A PDF or comic, and its page last drawn: its index, and the picture of all of it.
-    Fixed(Box<dyn PagedBook>, Option<(usize, RgbImage)>),
+    /// A PDF or comic, and its page last drawn: its index, the picture of all of it, and its
+    /// text once it has been needed.
+    Fixed(
+        Box<dyn PagedBook>,
+        Option<(usize, RgbImage, Option<FixedText>)>,
+    ),
 }
 
 impl OpenBook {
@@ -277,16 +284,39 @@ impl OpenBook {
         }
     }
 
-    /// The first [`MAX_HITS`] matches of `query`; text is found in EPUBs only, for now.
-    fn search(&mut self, query: &str) -> Result<Vec<SearchHit>, FormatError> {
+    /// Whether the book's sections carry text to search and mark.
+    fn has_text(&self) -> bool {
         match self {
-            Self::Flowing(book, _) => {
-                let mut hits = book.search(query)?;
-                hits.truncate(MAX_HITS);
-                Ok(hits)
-            }
-            Self::Fixed(..) => Ok(Vec::new()),
+            Self::Flowing(..) => true,
+            Self::Fixed(book, _) => book.has_text(),
         }
+    }
+
+    /// The first [`MAX_HITS`] matches of `query`.
+    fn search(&mut self, query: &str) -> Result<Vec<SearchHit>, FormatError> {
+        let mut hits = match self {
+            Self::Flowing(book, _) => book.search(query)?,
+            Self::Fixed(book, _) => book.search(query)?,
+        };
+        hits.truncate(MAX_HITS);
+        Ok(hits)
+    }
+
+    /// The text of the fixed page `section`, if it is the page last drawn, with the size of its
+    /// picture (width and height in pixels); its text is read the first time it is needed.
+    fn fixed_text(&mut self, section: usize) -> Option<(&FixedText, [f32; 2])> {
+        let Self::Fixed(book, Some((shown, picture, text))) = self else {
+            return None;
+        };
+        if *shown != section {
+            return None;
+        }
+        // A page whose text cannot be read is taken to have none.
+        let text = text.get_or_insert_with(|| book.page_text(section).unwrap_or_default());
+        // Picture sizes are far below f32's exact range.
+        #[expect(clippy::cast_precision_loss, reason = "see above")]
+        let size = [picture.width() as f32, picture.height() as f32];
+        Some((text, size))
     }
 
     /// The book's table of contents; comics have none.
@@ -308,7 +338,7 @@ impl OpenBook {
                 }
                 page.content_height()
             }
-            Self::Fixed(_, Some((shown, page))) if *shown == section => page.height(),
+            Self::Fixed(_, Some((shown, page, _))) if *shown == section => page.height(),
             Self::Flowing(..) | Self::Fixed(..) => return (Anchor::Top, String::new()),
         };
         // Heights and offsets are far below f32's exact range.
@@ -334,23 +364,35 @@ impl OpenBook {
     fn select(&mut self, section: usize, from: [f32; 2], to: [f32; 2]) -> Option<Selection> {
         match self {
             Self::Flowing(_, Some((shown, _, page))) if *shown == section => page.select(from, to),
-            Self::Flowing(..) | Self::Fixed(..) => None,
+            Self::Flowing(..) => None,
+            Self::Fixed(..) => {
+                let (text, size) = self.fixed_text(section)?;
+                text.select(from, to, size)
+            }
         }
     }
 
-    /// The outlines of the highlights of `highlights` in `section`, if it is the section last
-    /// drawn and shows text (pages of a fixed book have none).
+    /// The outlines of the ranges of `highlights` in `section`, if it is the section last
+    /// drawn and shows text.
     fn marks(&mut self, section: usize, highlights: &[Range]) -> Vec<Mark> {
-        let Self::Flowing(_, Some((shown, _, page))) = self else {
-            return Vec::new();
-        };
-        if *shown != section {
-            return Vec::new();
-        }
+        let ranges = highlights.iter().filter(|range| range.section == section);
         let mut marks = Vec::new();
-        for range in highlights.iter().filter(|range| range.section == section) {
-            let rects = page.outline_range(&range.start, &range.end);
-            marks.extend(rects.into_iter().map(|rect| (range.id, rect)));
+        match self {
+            Self::Flowing(_, Some((shown, _, page))) if *shown == section => {
+                for range in ranges {
+                    let rects = page.outline_range(&range.start, &range.end);
+                    marks.extend(rects.into_iter().map(|rect| (range.id, rect)));
+                }
+            }
+            Self::Flowing(..) => {}
+            Self::Fixed(..) => {
+                if let Some((text, size)) = self.fixed_text(section) {
+                    for range in ranges {
+                        let rects = text.outline(&range.start, &range.end, size);
+                        marks.extend(rects.into_iter().map(|rect| (range.id, rect)));
+                    }
+                }
+            }
         }
         marks
     }
@@ -397,21 +439,47 @@ impl OpenBook {
             }
             Self::Fixed(book, current) => {
                 // The page is drawn whole once for each width; scrolling only crops it.
-                let page = match current.take() {
-                    Some((section, page))
+                let (page, mut text) = match current.take() {
+                    Some((section, page, text))
                         if section == view.section && page.width() == window.width =>
                     {
-                        page
+                        (page, text)
                     }
-                    _ => book.draw_page(view.section, window.width)?,
+                    // The same page at a new width keeps its text.
+                    Some((section, _, text)) if section == view.section => {
+                        (book.draw_page(view.section, window.width)?, text)
+                    }
+                    _ => (book.draw_page(view.section, window.width)?, None),
                 };
-                // `insert` stores the page and lends it back.
-                let (_, page) = current.insert((view.section, page));
                 let height = page.height();
-                let scroll = view.scroll.offset_in(height, window.height, |_| None);
+                // A match or a place is found in the page's text, read now if it was not yet (a
+                // page whose text cannot be read has none), as a share of the page's height.
+                if text.is_none() && matches!(view.scroll, Scroll::Match { .. } | Scroll::Place(_))
+                {
+                    text = Some(book.page_text(view.section).unwrap_or_default());
+                }
+                let found = match (&view.scroll, &text) {
+                    (Scroll::Match { query, occurrence }, Some(text)) => {
+                        text.match_top(query, *occurrence)
+                    }
+                    (Scroll::Place(place), Some(text)) => text.place_top(place),
+                    _ => None,
+                };
+                let scroll = view.scroll.offset_in(height, window.height, |_| {
+                    // Pixel heights are far below f32's exact range; the result is a small
+                    // non-negative number of pixels.
+                    #[expect(
+                        clippy::cast_possible_truncation,
+                        clippy::cast_sign_loss,
+                        clippy::cast_precision_loss,
+                        reason = "see above"
+                    )]
+                    found.map(|top| (top * height as f32).max(0.0) as u32)
+                });
                 let rows = window.height.min(height - scroll);
                 let picture =
-                    image::imageops::crop_imm(page, 0, scroll, page.width(), rows).to_image();
+                    image::imageops::crop_imm(&page, 0, scroll, page.width(), rows).to_image();
+                *current = Some((view.section, page, text));
                 Ok(Drawn {
                     section: view.section,
                     asked: view.scroll.clone(),
@@ -420,7 +488,7 @@ impl OpenBook {
                     window,
                     style: view.style,
                     picture,
-                    marks: Vec::new(),
+                    marks: self.marks(view.section, highlights),
                 })
             }
         }
@@ -438,11 +506,13 @@ pub fn work(path: &Path, channels: &Channels) {
         }
     };
     let (sections, layout) = book.sections();
+    let text = book.has_text();
     let contents = book.contents();
     let weights = book.weights();
     if !channels.send(Reply::Opened {
         sections,
         layout,
+        text,
         contents,
         weights,
     }) {

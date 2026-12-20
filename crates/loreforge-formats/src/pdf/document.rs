@@ -5,11 +5,13 @@ use std::path::Path;
 use hayro::RenderCache;
 use hayro::hayro_syntax::Pdf;
 use image::RgbImage;
+use rayon::prelude::*;
 
 use super::cover::{MAX_SIDE, draw, load, page_points};
-use super::outline;
+use super::{glyphs, outline};
 use crate::FormatError;
 use crate::paged::{PagedBook, no_such_page, scaled_height};
+use crate::text::{FixedText, SearchHit};
 use crate::toc::TocEntry;
 
 /// A PDF opened for reading.
@@ -92,6 +94,28 @@ impl PagedBook for Document {
             scale,
             (side(columns), side(rows)),
         )
+    }
+
+    fn has_text(&self) -> bool {
+        true
+    }
+
+    /// The text of the page, as drawn: its crop box, turned by its rotation.
+    fn page_text(&mut self, index: usize) -> Result<FixedText, FormatError> {
+        let page = self.pdf.pages().get(index).ok_or(no_such_page("PDF"))?;
+        Ok(glyphs::page_text(page))
+    }
+
+    /// The matches of `query` in the document's text, its pages read on every core.
+    fn search(&mut self, query: &str) -> Result<Vec<SearchHit>, FormatError> {
+        // `par_iter` spreads the pages over rayon's threads; `collect` keeps their order.
+        Ok(self
+            .pdf
+            .pages()
+            .par_iter()
+            .enumerate()
+            .flat_map_iter(|(section, page)| glyphs::page_text(page).hits(query, section))
+            .collect())
     }
 
     /// The document's outline (its bookmarks), in reading order. Each entry leads to its page

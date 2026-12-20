@@ -81,6 +81,8 @@ pub struct Reader {
     replies: Receiver<Reply>,
     /// How many sections the book has and how they are shaped, once it is open.
     sections: Option<(usize, Layout)>,
+    /// Whether the book's pages carry text to search and mark (an EPUB's or a PDF's do).
+    has_text: bool,
     /// The book's table of contents, once it is open.
     contents: Vec<TocEntry>,
     /// What is shown beside the page, if anything.
@@ -282,6 +284,7 @@ impl Reader {
             requests,
             replies,
             sections: None,
+            has_text: false,
             contents: Vec::new(),
             side: None,
             annotations,
@@ -384,7 +387,7 @@ impl Reader {
             self.side_button(ui, Side::Contents, !self.contents.is_empty());
             self.side_button(ui, Side::Bookmarks, self.annotations.is_some());
             // Only flowing text can be highlighted; fixed pages are pictures.
-            let text = self.annotations.is_some() && self.layout() == Some(Layout::Flowing);
+            let text = self.annotations.is_some() && self.has_text;
             self.side_button(ui, Side::Highlights, text);
             let (sections, layout) = self.sections.unwrap_or((0, Layout::Flowing));
             let noun = match layout {
@@ -410,10 +413,12 @@ impl Reader {
                 ui.label(format!("{:.0}%", fraction * 100.0))
                     .on_hover_text("How far through the book this is");
             }
-            // Only flowing text can be made larger or searched; fixed pages are pictures.
-            if layout == Layout::Flowing {
+            if self.has_text {
                 ui.separator();
                 self.search_box(ui);
+            }
+            // Only flowing text can be restyled or read aloud; fixed pages are pictures.
+            if layout == Layout::Flowing {
                 ui.separator();
                 if ui.button("Smaller text").clicked() {
                     self.set_text_scale(self.settings.text_scale / 1.1);
@@ -789,10 +794,12 @@ impl Reader {
                 Ok(Reply::Opened {
                     sections,
                     layout,
+                    text,
                     contents,
                     weights,
                 }) => {
                     self.sections = Some((sections, layout));
+                    self.has_text = text;
                     self.contents = contents;
                     self.progress = Progress::new(&weights);
                     // A place saved in a book that has since lost sections is not there.
@@ -1121,3 +1128,10 @@ fn window_for(rect: Rect, pixels_per_point: f32, text_scale: f32) -> Window {
 
 #[cfg(test)]
 pub mod tests;
+
+// The formats crate's builder of small PDFs, for the tests. (The path is relative to this
+// file's folder, `src/`.)
+#[cfg(test)]
+#[allow(dead_code, reason = "the tests use only part of the shared builder")]
+#[path = "../../../crates/loreforge-formats/tests/common/pdf.rs"]
+mod pdf_builder;

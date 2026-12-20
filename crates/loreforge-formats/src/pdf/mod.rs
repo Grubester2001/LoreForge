@@ -18,6 +18,7 @@ mod crypt;
 mod document;
 mod file;
 mod filters;
+mod glyphs;
 mod object;
 mod outline;
 mod parse;

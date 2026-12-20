@@ -281,6 +281,25 @@ fn pdf_benchmarks(criterion: &mut Criterion) {
     criterion.bench_function("pdf_draw_page", |bench| {
         bench.iter(|| document.draw_page(0, black_box(1000)).expect("draw"));
     });
+    // A page of 50 lines of text, as a book's page might hold.
+    let mut lines = String::from("BT /F1 11 Tf 72 740 Td 14 TL ");
+    for line in 0..50 {
+        let _ = write!(
+            lines,
+            "(Line {line}: the spice must flow, and the sand remembers every step.) ' "
+        );
+    }
+    lines.push_str("ET");
+    let mut text_page =
+        pdf::Document::from_bytes(pdf_builder::one_page_pdf("/MediaBox [0 0 612 792]", &lines))
+            .expect("readable PDF");
+    criterion.bench_function("pdf_page_text", |bench| {
+        bench.iter(|| text_page.page_text(black_box(0)).expect("text"));
+    });
+    let text = text_page.page_text(0).expect("text");
+    criterion.bench_function("pdf_select_text", |bench| {
+        bench.iter(|| text.select(black_box([100.0, 200.0]), [400.0, 600.0], [800.0, 1035.0]));
+    });
     criterion.bench_function("pdf_write_metadata_20mb", |bench| {
         // Each write appends to the file, so every iteration starts from a fresh copy.
         bench.iter_batched(

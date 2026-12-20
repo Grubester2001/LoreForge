@@ -4,40 +4,13 @@
 //! The ends of a range are places in the text (see [`super::position`]), so a highlight saved
 //! at one window or text size is outlined again at another.
 
-use std::cmp::Ordering;
-
 use blitz_dom::NodeId;
 use parley::{Cursor, Selection as TextRange};
 use parley_web::Affinity;
 
 use super::LaidOutPage;
 use super::position::{path_of, resolve};
-
-/// A rectangle of marked text, in device pixels from the top left of the page.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct TextRect {
-    /// The left edge.
-    pub left: f32,
-    /// The top edge.
-    pub top: f32,
-    /// The width.
-    pub width: f32,
-    /// The height.
-    pub height: f32,
-}
-
-/// Text chosen in a page, as [`LaidOutPage::select`] finds it.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Selection {
-    /// Where it starts, as a place in the text (see [`super::Place`]).
-    pub start: String,
-    /// Where it ends, as a place in the text.
-    pub end: String,
-    /// The text chosen, blocks separated by spaces.
-    pub text: String,
-    /// Its outline: a rectangle for each line of it.
-    pub rects: Vec<TextRect>,
-}
+use crate::text::{Selection, TextRect};
 
 /// A point in laid-out text: an inline formatting context and a byte offset into its text.
 type LayoutPoint = (NodeId, usize);
@@ -186,54 +159,5 @@ impl LaidOutPage {
             );
         }
         rects
-    }
-}
-
-/// The order of two places in the text of a page (see [`super::Place`]): earlier places first.
-///
-/// # Examples
-///
-/// ```
-/// use std::cmp::Ordering;
-/// use loreforge_formats::render::compare_places;
-///
-/// assert_eq!(compare_places("/4/2/1:9", "/4/10/1:0"), Ordering::Less);
-/// assert_eq!(compare_places("/4/3:7", "/4/3:12"), Ordering::Less);
-/// ```
-#[must_use]
-pub fn compare_places(first: &str, second: &str) -> Ordering {
-    // Steps and the offset are numbers compared in turn; an assertion in brackets is ignored.
-    let numbers = |path: &str| -> Vec<u64> {
-        path.split(['/', ':'])
-            .filter(|step| !step.is_empty())
-            .map(|step| {
-                step.split('[')
-                    .next()
-                    .and_then(|number| number.parse().ok())
-                    .unwrap_or_default()
-            })
-            .collect()
-    };
-    numbers(first).cmp(&numbers(second))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn places_are_ordered_as_in_the_text() {
-        assert_eq!(compare_places("/4/2", "/4/2/1:0"), Ordering::Less);
-        assert_eq!(
-            compare_places("/4/1:5", "/4/2"),
-            Ordering::Less,
-            "text before an element"
-        );
-        assert_eq!(
-            compare_places("/4/12/1:0", "/4/9:0"),
-            Ordering::Greater,
-            "numbers, not text"
-        );
-        assert_eq!(compare_places("/4[b]/3:7", "/4/3:7"), Ordering::Equal);
     }
 }

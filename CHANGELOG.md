@@ -134,6 +134,15 @@ All notable changes to LoreForge are recorded here. The format follows
   styled title page takes about 26 ms. The `render` feature of `loreforge-formats`, on by
   default, includes the engine (about 18 MB of the release binary); without it such books have
   no cover, as before.
+- Search and highlights in PDFs: "Find in book" searches a PDF's text, and each match leads to
+  its page, scrolled to its line; dragging over a PDF page's text chooses it to highlight, note
+  or copy, as in an EPUB. Text is read from each page as it is drawn, invisible text included
+  (the text layer of a scanned page), so pages without text (scans with no text layer, comics)
+  simply have none. `PagedBook` gains `has_text`, `page_text` and `search`; `text::FixedText`
+  holds a page's characters with their boxes, and finds, chooses and outlines them at any size
+  the page is drawn. The search types (`SearchHit`, `Selection`, `TextRect`, `compare_places`)
+  move to a new `text` module, still re-exported by `render`. A page's text takes about 1.5
+  milliseconds to read, and a 488-page book is searched in about 0.15 seconds on every core.
 - Reading aloud: "Read aloud" in the reader speaks an EPUB from the top of the page with the
   system's voice (Windows' speech synthesis, or Speech Dispatcher on Linux), a sentence at a
   time. The sentence being read is outlined and kept in view, and reading goes on into the next

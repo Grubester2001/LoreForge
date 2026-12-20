@@ -34,6 +34,7 @@ pub mod pdf;
 #[cfg(feature = "render")]
 pub mod render;
 mod replace;
+pub mod text;
 pub mod thumbnail;
 pub mod toc;
 pub mod tree;

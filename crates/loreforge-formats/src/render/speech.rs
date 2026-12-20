@@ -4,9 +4,9 @@
 use std::cmp::Ordering;
 
 use super::LaidOutPage;
-use super::marks::compare_places;
 use super::position::path_of;
 use super::search::PageText;
+use crate::text::compare_places;
 
 /// A sentence of a page's text.
 #[derive(Debug, Clone, PartialEq, Eq)]

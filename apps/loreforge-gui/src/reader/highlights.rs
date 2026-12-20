@@ -11,7 +11,7 @@ use loreforge_core::library::calibre::{Highlight, HighlightColour, HighlightId, 
 use loreforge_formats::render::{Selection, TextRect, Window, compare_places};
 
 use super::worker::{Outline, Range, Request, Scroll};
-use super::{Layout, Reader, Side};
+use super::{Reader, Side};
 
 /// How opaque highlights and the selection are drawn over the text, out of 255.
 const MARK_ALPHA: u8 = 96;
@@ -169,7 +169,7 @@ impl Reader {
     /// Choose text by dragging over the page; a click clears the choice, or opens the note of
     /// the highlight clicked. Escape clears the choice and Ctrl+C copies it.
     pub(super) fn choose_text(&mut self, ui: &Ui, response: &Response, rect: Rect, window: Window) {
-        if self.layout() != Some(Layout::Flowing) {
+        if !self.has_text {
             return;
         }
         if self.chosen.is_some() && !ui.ctx().egui_wants_keyboard_input() {

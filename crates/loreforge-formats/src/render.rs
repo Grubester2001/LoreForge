@@ -36,10 +36,10 @@ mod search;
 mod speech;
 mod style;
 
-pub use marks::{Selection, TextRect, compare_places};
+use crate::text::fold;
+pub use crate::text::{SearchHit, Selection, TextRect, compare_places};
 pub use position::Place;
-pub use search::SearchHit;
-use search::{PageText, fold};
+use search::PageText;
 pub use speech::Sentence;
 pub use style::{Colours, Font, PageStyle};
 
