@@ -258,6 +258,9 @@ impl LaidOutPage {
             y: f64::from(scroll) / f64::from(scale),
         });
         let document = &mut self.document;
+        // The rasterizer keeps the drawing commands it is given until it is reset, so without
+        // this each view would be painted over all those drawn before it.
+        self.renderer.reset();
         self.renderer.render(
             |scene| blitz_paint::paint_scene(scene, document, 1.0, width, height, 0, 0),
             &mut self.pixels,

@@ -573,3 +573,21 @@ fn margins_and_colours_replace_the_books() {
     let style = style.css().expect("a stylesheet");
     assert!(style.contains("#e6e6e6"), "{style}");
 }
+
+#[test]
+fn a_view_drawn_after_another_shows_only_itself() {
+    let page = format!(
+        "<p>{}</p>",
+        "Some words of text, line after line. ".repeat(400)
+    );
+    let (mut scrolled, _) = lay_out(&page, "page.html", WINDOW, &[]);
+    let (mut fresh, _) = lay_out(&page, "page.html", WINDOW, &[]);
+
+    let _ = scrolled.draw(0);
+    let after_scrolling = scrolled.draw(150);
+
+    assert!(
+        after_scrolling == fresh.draw(150),
+        "the view drawn before is not left under the new one"
+    );
+}

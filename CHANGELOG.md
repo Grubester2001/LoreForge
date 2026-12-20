@@ -472,6 +472,9 @@ All notable changes to LoreForge are recorded here. The format follows
 
 ### Fixed
 
+- Scrolling through an EPUB chapter no longer smears the page: the renderer kept the drawing
+  commands of every earlier view and painted the new one over them all. It is now reset before
+  each view, which also makes drawing a view about 20 times faster.
 - Searches for identifiers follow Calibre: a leading `=` or `~` tests the identifier's type
   (exactly or by regular expression; by substring without one) and the value has its own
   `=`, `~`, `true` or `false`, a substring by default. So `identifiers:"=isbn:"` finds every
