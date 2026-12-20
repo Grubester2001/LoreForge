@@ -36,6 +36,10 @@ jobs:
           - name: linux-arm64
             os: ubuntu-24.04-arm
     runs-on: ${{ matrix.os }}
+    env:
+      # Full debug information makes a cold test build too large for the ARM64 runner, which
+      # stops the job part way; line tables still give file and line numbers in backtraces.
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
       - uses: actions/checkout@v5
       - name: Install GUI build dependencies
@@ -46,6 +50,9 @@ jobs:
           key: ${{ matrix.name }}
       - run: cargo test --workspace --locked
       - run: cargo build --workspace --release --locked
+      - name: Show memory and disk use after a failure
+        if: failure() && runner.os == 'Linux'
+        run: free -h && df -h . && du -sh target
 
   bench:
     name: Benchmarks
