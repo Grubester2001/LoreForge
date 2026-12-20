@@ -13,7 +13,9 @@ use zip::write::SimpleFileOptions;
 use super::*;
 use crate::theme::Theme;
 
-/// Write an EPUB at `path` with one chapter per entry of `chapters`, each `<body>` given as HTML.
+/// Write an EPUB at `path` with one chapter per entry of `chapters`, each `<body>` given as HTML,
+/// and a navigation document listing them as "Chapter 1", "Chapter 2"... A chapter holding an
+/// element with the id `deep` gets an entry "Deep" below its own, leading there.
 pub fn write_epub(path: &std::path::Path, chapters: &[&str]) {
     let mut zip = zip::ZipWriter::new(std::fs::File::create(path).expect("create the EPUB"));
     let options = SimpleFileOptions::default();
@@ -30,7 +32,19 @@ pub fn write_epub(path: &std::path::Path, chapters: &[&str]) {
     );
     // `write!` appends to the strings in place, with no string per chapter.
     let (mut items, mut spine) = (String::new(), String::new());
-    for index in 0..chapters.len() {
+    let mut nav = String::new();
+    for (index, body) in chapters.iter().enumerate() {
+        let number = index + 1;
+        let deep = if body.contains(r#"id="deep""#) {
+            format!(r#"<ol><li><a href="c{index}.xhtml#deep">Deep</a></li></ol>"#)
+        } else {
+            String::new()
+        };
+        write!(
+            nav,
+            r#"<li><a href="c{index}.xhtml">Chapter {number}</a>{deep}</li>"#
+        )
+        .expect("writing to a String cannot fail");
         write!(
             items,
             r#"<item id="c{index}" href="c{index}.xhtml" media-type="application/xhtml+xml"/>"#
@@ -43,7 +57,15 @@ pub fn write_epub(path: &std::path::Path, chapters: &[&str]) {
         &format!(
             r#"<package xmlns="http://www.idpf.org/2007/opf" version="3.0">
             <metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>T</dc:title>
-            </metadata><manifest>{items}</manifest><spine>{spine}</spine></package>"#
+            </metadata><manifest>{items}<item id="nav" href="nav.xhtml" properties="nav"
+            media-type="application/xhtml+xml"/></manifest><spine>{spine}</spine></package>"#
+        ),
+    );
+    add(
+        "nav.xhtml",
+        &format!(
+            r#"<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">
+            <body><nav epub:type="toc"><ol>{nav}</ol></nav></body></html>"#
         ),
     );
     for (index, body) in chapters.iter().enumerate() {
@@ -118,7 +140,8 @@ fn settle(harness: &mut Harness<'_, Reader>) {
                                 shown.scroll
                                     == offset.min(shown.height.saturating_sub(shown.window.height))
                             }
-                            Scroll::End => false,
+                            // Settled into an offset once drawn.
+                            Scroll::End | Scroll::Fragment(_) | Scroll::Fraction(_) => false,
                         }
                 })
             });
@@ -189,6 +212,36 @@ fn page_down_scrolls_and_crosses_into_the_next_chapter() {
         (0, bottom),
         "a page turn at the top goes back to the previous chapter's end"
     );
+}
+
+#[test]
+fn the_table_of_contents_leads_to_its_entries() {
+    let deep = r#"<div style="height:1500px"></div><p id="deep" style="margin:0">Deep</p>
+        <div style="height:1500px"></div>"#;
+    let (_folder, mut harness) = harness(&[SHORT, deep], Theme::Dark);
+    settle(&mut harness);
+    assert_eq!(harness.state().contents.len(), 3);
+
+    harness.get_by_label("Contents").click();
+    harness.step();
+    harness.get_by_label("Deep").click();
+    settle(&mut harness);
+
+    let shown = harness.state().shown().expect("drawn");
+    assert_eq!(
+        drawn(&harness),
+        (1, 1500),
+        "the reader scrolls to the anchor"
+    );
+    assert_eq!(
+        harness.state().scroll,
+        Scroll::Offset(shown.scroll),
+        "settled into an offset"
+    );
+
+    harness.get_by_label("Chapter 1").click();
+    settle(&mut harness);
+    assert_eq!(drawn(&harness), (0, 0));
 }
 
 #[test]

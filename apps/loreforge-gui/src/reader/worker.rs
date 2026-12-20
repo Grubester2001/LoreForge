@@ -12,14 +12,60 @@ use loreforge_formats::epub::Book;
 use loreforge_formats::paged::PagedBook;
 use loreforge_formats::pdf::Document;
 use loreforge_formats::render::{LaidOutPage, Window};
+use loreforge_formats::toc::{Anchor, TocEntry};
 
 /// Where in a section to show.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Scroll {
     /// This many device pixels from the top.
     Offset(u32),
     /// The end, as when turning back from the next section.
     End,
+    /// Where the element with this id starts (an EPUB link's `#fragment`); the top if there is
+    /// none, or the section is a fixed page.
+    Fragment(String),
+    /// This far down, from 0 at the top to 1 at the bottom.
+    Fraction(f32),
+}
+
+impl Scroll {
+    /// Where `anchor`, from a table of contents, says to show.
+    pub fn to(anchor: &Anchor) -> Self {
+        match anchor {
+            Anchor::Top => Self::Offset(0),
+            Anchor::Fragment(id) => Self::Fragment(id.clone()),
+            Anchor::Fraction(fraction) => Self::Fraction(*fraction),
+        }
+    }
+
+    /// The offset in device pixels this asks for in a section `height` pixels tall seen
+    /// through a window `window_height` tall, finding fragments with `fragment_offset`; never
+    /// past where the section's end reaches the window's bottom.
+    fn offset_in(
+        &self,
+        height: u32,
+        window_height: u32,
+        fragment_offset: impl FnOnce(&str) -> Option<u32>,
+    ) -> u32 {
+        let bottom = height.saturating_sub(window_height);
+        let offset = match self {
+            Self::Offset(offset) => *offset,
+            Self::End => bottom,
+            Self::Fragment(id) => fragment_offset(id).unwrap_or(0),
+            Self::Fraction(fraction) => {
+                // A fraction of a section's height is a small non-negative number of pixels.
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    clippy::cast_sign_loss,
+                    reason = "see above"
+                )]
+                let offset =
+                    (f64::from(height) * f64::from(fraction.clamp(0.0, 1.0))).round() as u32;
+                offset
+            }
+        };
+        offset.min(bottom)
+    }
 }
 
 /// What the window wants the worker to draw.
@@ -45,8 +91,12 @@ pub enum Layout {
 /// What the worker sends back.
 #[derive(Debug)]
 pub enum Reply {
-    /// The book is open, with this many sections.
-    Opened { sections: usize, layout: Layout },
+    /// The book is open, with this many sections, shaped so, and this table of contents.
+    Opened {
+        sections: usize,
+        layout: Layout,
+        contents: Vec<TocEntry>,
+    },
     /// A view was drawn.
     Drawn(Drawn),
     /// The book or a section could not be read.
@@ -58,6 +108,8 @@ pub enum Reply {
 pub struct Drawn {
     /// The section.
     pub section: usize,
+    /// Where in the section the view asked for.
+    pub asked: Scroll,
     /// Where it was drawn from, in device pixels from the section's top.
     pub scroll: u32,
     /// The section's height in device pixels.
@@ -122,13 +174,17 @@ impl OpenBook {
         }
     }
 
+    /// The book's table of contents; comics have none.
+    fn contents(&mut self) -> Vec<TocEntry> {
+        match self {
+            Self::Flowing(book, _) => book.table_of_contents(),
+            Self::Fixed(book, _) => book.table_of_contents(),
+        }
+    }
+
     /// Draw `view`, reusing the section last drawn if it is the same one.
     fn draw(&mut self, view: &View) -> Result<Drawn, FormatError> {
         let window = view.window;
-        let scroll_in = |height: u32| match view.scroll {
-            Scroll::Offset(offset) => offset.min(height.saturating_sub(window.height)),
-            Scroll::End => height.saturating_sub(window.height),
-        };
         match self {
             Self::Flowing(book, current) => {
                 let mut page = match current.take() {
@@ -139,11 +195,14 @@ impl OpenBook {
                     _ => Box::new(book.lay_out(view.section, window)?),
                 };
                 let height = page.content_height();
-                let scroll = scroll_in(height);
+                let scroll = view
+                    .scroll
+                    .offset_in(height, window.height, |id| page.fragment_offset(id));
                 let picture = page.draw(scroll);
                 *current = Some((view.section, page));
                 Ok(Drawn {
                     section: view.section,
+                    asked: view.scroll.clone(),
                     scroll,
                     height,
                     window,
@@ -163,12 +222,13 @@ impl OpenBook {
                 // `insert` stores the page and lends it back.
                 let (_, page) = current.insert((view.section, page));
                 let height = page.height();
-                let scroll = scroll_in(height);
+                let scroll = view.scroll.offset_in(height, window.height, |_| None);
                 let rows = window.height.min(height - scroll);
                 let picture =
                     image::imageops::crop_imm(page, 0, scroll, page.width(), rows).to_image();
                 Ok(Drawn {
                     section: view.section,
+                    asked: view.scroll.clone(),
                     scroll,
                     height,
                     window,
@@ -190,7 +250,12 @@ pub fn work(path: &Path, channels: &Channels) {
         }
     };
     let (sections, layout) = book.sections();
-    if !channels.send(Reply::Opened { sections, layout }) {
+    let contents = book.contents();
+    if !channels.send(Reply::Opened {
+        sections,
+        layout,
+        contents,
+    }) {
         return;
     }
     // `recv` waits for the next view; the window closing its end ends the loop.

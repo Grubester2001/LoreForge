@@ -19,6 +19,7 @@ mod document;
 mod file;
 mod filters;
 mod object;
+mod outline;
 mod parse;
 mod read;
 mod text;

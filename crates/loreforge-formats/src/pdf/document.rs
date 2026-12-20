@@ -7,8 +7,10 @@ use hayro::hayro_syntax::Pdf;
 use image::RgbImage;
 
 use super::cover::{MAX_SIDE, draw, load, page_points};
+use super::outline;
 use crate::FormatError;
 use crate::paged::{PagedBook, no_such_page, scaled_height};
+use crate::toc::TocEntry;
 
 /// A PDF opened for reading.
 pub struct Document {
@@ -91,12 +93,66 @@ impl PagedBook for Document {
             (side(columns), side(rows)),
         )
     }
+
+    /// The document's outline (its bookmarks), in reading order. Each entry leads to its page
+    /// and, if the destination gives one, how far down the page the view starts. Entries
+    /// leading outside the document are left out; a document without an outline, or with one
+    /// that cannot be read, has none.
+    fn table_of_contents(&self) -> Vec<TocEntry> {
+        outline::read(&self.pdf)
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::super::cover::pdf_builder::one_page_pdf;
+    use super::super::cover::pdf_builder::{one_page_pdf, pdf_from_objects};
     use super::*;
+    use crate::toc::{Anchor, Location};
+
+    #[test]
+    fn the_outline_is_read_as_the_table_of_contents() {
+        let objects = [
+            "<< /Type /Catalog /Pages 2 0 R /Outlines 5 0 R \
+             /Names << /Dests << /Kids [9 0 R] >> >> >>",
+            "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 200] >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 200] >>",
+            "<< /Type /Outlines /First 6 0 R /Last 8 0 R >>",
+            "<< /Title (Part One) /Dest [3 0 R /XYZ 0 150 0] /First 7 0 R /Next 8 0 R >>",
+            // UTF-16 with a byte order mark: "Ch 1", by a named destination.
+            "<< /Title <FEFF0043006800200031> /A << /S /GoTo /D (intro) >> >>",
+            // Its `/Next` loops back to the first entry, which is not read again.
+            "<< /Title (Part   Two) /Dest [4 0 R /FitH 50] /Next 6 0 R >>",
+            "<< /Limits [(a) (z)] /Names [(intro) [4 0 R /Fit] (other) [3 0 R /Fit]] >>",
+        ]
+        .map(str::to_owned);
+        let document = Document::from_bytes(pdf_from_objects(&objects)).expect("parse");
+
+        let entries = document.table_of_contents();
+
+        let summary: Vec<(&str, usize, usize, Anchor)> = entries
+            .iter()
+            .map(|entry| {
+                let Location { section, anchor } = entry.location.clone();
+                (entry.title.as_str(), entry.depth, section, anchor)
+            })
+            .collect();
+        assert_eq!(
+            summary,
+            [
+                ("Part One", 0, 0, Anchor::Fraction(0.25)),
+                ("Ch 1", 1, 1, Anchor::Top),
+                ("Part Two", 0, 1, Anchor::Fraction(0.75)),
+            ]
+        );
+    }
+
+    #[test]
+    fn documents_without_an_outline_have_no_table_of_contents() {
+        let document =
+            Document::from_bytes(one_page_pdf("/MediaBox [0 0 72 72]", "")).expect("parse");
+        assert_eq!(document.table_of_contents(), []);
+    }
 
     #[test]
     fn pages_are_drawn_at_the_width_asked_keeping_their_shape() {

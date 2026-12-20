@@ -167,6 +167,47 @@ impl<'doc> Lenient<'doc> {
             .collect()
     }
 
+    /// The link of the EPUB 3 navigation document: the manifest item with the `nav` property.
+    #[cfg(feature = "render")]
+    pub(crate) fn nav_link(&self) -> Option<&str> {
+        self.items
+            .iter()
+            .find(|item| {
+                item.element
+                    .attribute("properties")
+                    .unwrap_or_default()
+                    .split_whitespace()
+                    .any(|property| property.eq_ignore_ascii_case("nav"))
+            })
+            .map(|item| item.href.as_ref())
+            .filter(|href| !href.is_empty())
+    }
+
+    /// The link of the EPUB 2 table of contents (NCX): the manifest item the spine's `toc`
+    /// attribute names, else the first item of the NCX media type.
+    #[cfg(feature = "render")]
+    pub(crate) fn ncx_link(&self) -> Option<&str> {
+        let named = descendants(self.root)
+            .into_iter()
+            .find(|element| name_has(&element.name, "spine"))
+            .and_then(|spine| spine.attribute("toc"))
+            .and_then(|id| {
+                self.items
+                    .iter()
+                    .find(|item| item.element.attribute("id") == Some(id))
+            });
+        named
+            .or_else(|| {
+                self.items.iter().find(|item| {
+                    item.element
+                        .attribute("media-type")
+                        .is_some_and(|kind| kind.eq_ignore_ascii_case("application/x-dtbncx+xml"))
+                })
+            })
+            .map(|item| item.href.as_ref())
+            .filter(|href| !href.is_empty())
+    }
+
     /// The link of the first spine item (Calibre's `OPF.first_spine_item`), if its manifest
     /// item has one.
     pub(crate) fn first_spine_item(&self) -> Option<&str> {

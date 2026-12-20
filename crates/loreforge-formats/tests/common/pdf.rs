@@ -1,4 +1,5 @@
-//! A one-page PDF for tests, with Helvetica (`/F1`) and Times Bold (`/F2`) as its fonts.
+//! PDFs for tests: one page with Helvetica (`/F1`) and Times Bold (`/F2`) as its fonts, or any
+//! list of objects.
 
 use std::io::Write as _;
 
@@ -17,6 +18,11 @@ pub fn one_page_pdf(page: &str, content: &str) -> Vec<u8> {
             content.len()
         ),
     ];
+    pdf_from_objects(&objects)
+}
+
+/// A PDF of `objects`, numbered from 1 in order; object 1 is the catalog.
+pub fn pdf_from_objects(objects: &[String]) -> Vec<u8> {
     let mut out = b"%PDF-1.4\n".to_vec();
     let mut offsets = Vec::with_capacity(objects.len());
     for (number, object) in objects.iter().enumerate() {

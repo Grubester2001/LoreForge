@@ -8,13 +8,15 @@ use std::path::Path;
 use zip::ZipArchive;
 
 use super::cover::{OBFUSCATION_ALGORITHMS, encryption_entries};
+use super::toc::{Link, nav_links, ncx_links};
 use super::{entry_text, package_path};
 use crate::FormatError;
 use crate::archive::entry_bytes;
 use crate::cover::opf::Lenient;
 use crate::cover::{folder_of, resolve};
 use crate::render::{LaidOutPage, Window};
-use crate::tree::parse_root;
+use crate::toc::{Anchor, Location, TocEntry};
+use crate::tree::{Element, parse_root};
 
 /// An EPUB opened for reading.
 ///
@@ -27,6 +29,10 @@ pub struct Book<R> {
     archive: ZipArchive<R>,
     /// The archive names of the spine's pages, in reading order.
     spine: Vec<String>,
+    /// The archive name of the EPUB 3 navigation document, if the package names one.
+    nav: Option<String>,
+    /// The archive name of the EPUB 2 NCX table of contents, if the package names one.
+    ncx: Option<String>,
 }
 
 impl Book<BufReader<File>> {
@@ -68,7 +74,10 @@ impl<R: Read + Seek> Book<R> {
         let package = entry_text(&mut archive, &package_path)?;
         let root = parse_root(&package, "the OPF package")?;
         let base = folder_of(&package_path);
-        let spine: Vec<String> = Lenient::new(&root)
+        let package = Lenient::new(&root);
+        let nav = package.nav_link().and_then(|link| resolve(base, link));
+        let ncx = package.ncx_link().and_then(|link| resolve(base, link));
+        let spine: Vec<String> = package
             .spine_links()
             .into_iter()
             .filter_map(|link| resolve(base, link))
@@ -90,7 +99,12 @@ impl<R: Read + Seek> Book<R> {
                 reason: "the book's pages are protected by DRM",
             });
         }
-        Ok(Self { archive, spine })
+        Ok(Self {
+            archive,
+            spine,
+            nav,
+            ncx,
+        })
     }
 
     /// The archive names of the book's pages, in reading order.
@@ -104,6 +118,30 @@ impl<R: Read + Seek> Book<R> {
     #[must_use]
     pub fn spine_index(&self, name: &str) -> Option<usize> {
         self.spine.iter().position(|page| page == name)
+    }
+
+    /// The book's table of contents: its EPUB 3 navigation document's `toc` list, else (if it
+    /// has none, or the list is empty) its EPUB 2 NCX navigation map. Entries leading to pages
+    /// outside the spine are left out; an unreadable table of contents reads as empty, so the
+    /// book can still be read.
+    pub fn table_of_contents(&mut self) -> Vec<TocEntry> {
+        let mut links = read_links(&mut self.archive, self.nav.as_deref(), nav_links);
+        if links.is_empty() {
+            links = read_links(&mut self.archive, self.ncx.as_deref(), ncx_links);
+        }
+        links
+            .into_iter()
+            .filter_map(|link| {
+                Some(TocEntry {
+                    location: Location {
+                        section: self.spine_index(&link.page)?,
+                        anchor: link.fragment.map_or(Anchor::Top, Anchor::Fragment),
+                    },
+                    title: link.title,
+                    depth: link.depth,
+                })
+            })
+            .collect()
     }
 
     /// The page at `index` in the spine, laid out in `window` with the stylesheets, pictures and
@@ -127,6 +165,22 @@ impl<R: Read + Seek> Book<R> {
         let archive = &mut self.archive;
         LaidOutPage::new(&page, name, window, |entry| entry_bytes(archive, entry))
     }
+}
+
+/// The table of contents links in the archive entry at `path`, read by `parse`; none if there is
+/// no such entry or it cannot be parsed.
+fn read_links<R: Read + Seek>(
+    archive: &mut ZipArchive<R>,
+    path: Option<&str>,
+    parse: fn(&Element, &str) -> Vec<Link>,
+) -> Vec<Link> {
+    let Some(path) = path else {
+        return Vec::new();
+    };
+    entry_text(archive, path)
+        .ok()
+        .and_then(|text| parse_root(&text, "the table of contents").ok())
+        .map_or_else(Vec::new, |root| parse(&root.element, path))
 }
 
 #[cfg(test)]
@@ -253,5 +307,57 @@ mod tests {
             ],
         );
         assert!(Book::from_reader(Cursor::new(obfuscated)).is_ok());
+    }
+
+    #[test]
+    fn the_table_of_contents_prefers_the_navigation_document() {
+        const NAV: &[u8] = br#"<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><body><nav epub:type="toc"><ol><li><a href="text/one.xhtml">One</a><ol><li><a href="text/my%20two.xhtml#end">Two</a></li><li><a href="text/gone.xhtml">Gone</a></li></ol></li></ol></nav></body></html>"#;
+        const NCX: &[u8] = br#"<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/"><navMap><navPoint><navLabel><text>From the NCX</text></navLabel><content src="text/one.xhtml"/></navPoint></navMap></ncx>"#;
+        let manifest = format!(
+            r#"{MANIFEST}<item id="nav" href="nav.xhtml" properties="nav" media-type="application/xhtml+xml"/><item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>"#
+        );
+        let spine = r#"<itemref idref="a"/><itemref idref="b"/>"#;
+        let pages: [(&str, &[u8]); 2] = [
+            ("OEBPS/text/one.xhtml", PAGE),
+            ("OEBPS/text/my two.xhtml", PAGE),
+        ];
+        let with = |extra: &[(&'static str, &'static [u8])]| {
+            let entries: Vec<(&str, &[u8])> = pages.iter().chain(extra).copied().collect();
+            Book::from_reader(Cursor::new(book(&manifest, spine, &entries))).expect("a book")
+        };
+
+        let entries = with(&[("OEBPS/nav.xhtml", NAV), ("OEBPS/toc.ncx", NCX)]).table_of_contents();
+        assert_eq!(
+            entries,
+            [
+                TocEntry {
+                    title: "One".to_owned(),
+                    depth: 0,
+                    location: Location {
+                        section: 0,
+                        anchor: Anchor::Top
+                    },
+                },
+                TocEntry {
+                    title: "Two".to_owned(),
+                    depth: 1,
+                    location: Location {
+                        section: 1,
+                        anchor: Anchor::Fragment("end".to_owned())
+                    },
+                },
+            ],
+            "the page missing from the spine is left out"
+        );
+
+        let entries = with(&[("OEBPS/toc.ncx", NCX)]).table_of_contents();
+        assert_eq!(
+            entries.len(),
+            1,
+            "without the navigation document, the NCX is read"
+        );
+        assert_eq!(entries[0].title, "From the NCX");
+
+        assert_eq!(with(&[]).table_of_contents(), [], "neither can be read");
     }
 }

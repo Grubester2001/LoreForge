@@ -6,6 +6,7 @@
 use image::RgbImage;
 
 use crate::FormatError;
+use crate::toc::TocEntry;
 
 /// A book of fixed pages that can be drawn one at a time.
 ///
@@ -28,6 +29,11 @@ pub trait PagedBook {
     /// [`FormatError::Invalid`] if there is no such page, and a format's own errors if the
     /// page cannot be read or drawn.
     fn draw_page(&mut self, index: usize, width: u32) -> Result<RgbImage, FormatError>;
+
+    /// The book's table of contents, in reading order; none unless the format has one.
+    fn table_of_contents(&self) -> Vec<TocEntry> {
+        Vec::new()
+    }
 }
 
 /// The height, in whole pixels of at least 1, of a picture `width` pixels wide of a page

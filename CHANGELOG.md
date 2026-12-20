@@ -134,6 +134,14 @@ All notable changes to LoreForge are recorded here. The format follows
   styled title page takes about 26 ms. The `render` feature of `loreforge-formats`, on by
   default, includes the engine (about 18 MB of the release binary); without it such books have
   no cover, as before.
+- Table of contents in the reader: "Contents" shows the book's contents beside the page,
+  indented by level, with the entry for the section being read marked; choosing an entry goes
+  there (to the anchor inside an EPUB chapter, or the height on a PDF page that the entry names).
+  `epub::Book::table_of_contents` reads the EPUB 3 navigation document's `toc` list, falling back
+  to the EPUB 2 NCX; `PagedBook::table_of_contents` gives a PDF's outline (its bookmarks),
+  following `/Dest` arrays, `/GoTo` actions and named destinations (the catalog's `/Dests` or the
+  `/Names` tree), and stopping if the outline's links loop. Entries leading outside the book are
+  left out. Checked on real EPUBs and PDFs.
 - The reader opens PDFs and comics (CBZ, CBR, CB7) too, a page at a time: each page is drawn
   to the window's width, scrolled down, and turned with Page Down and Page Up at either end, or
   Previous and Next page (or Left and Right). A book in several formats opens in the first of

@@ -23,6 +23,8 @@ const CONTAINER: &str = "META-INF/container.xml";
 #[cfg(feature = "render")]
 mod book;
 mod cover;
+#[cfg(feature = "render")]
+mod toc;
 
 #[cfg(feature = "render")]
 pub use book::Book;

@@ -20,6 +20,7 @@ use eframe::egui::{
 };
 use loreforge_core::library::model::Book;
 use loreforge_formats::render::Window;
+use loreforge_formats::toc::TocEntry;
 
 use self::worker::{Channels, Drawn, Layout, Reply, Scroll, View};
 
@@ -29,6 +30,8 @@ const LINE_STEP: f32 = 40.0;
 const PAGE_OVERLAP: f32 = 0.1;
 /// Smallest and largest text size, as a multiple of the default.
 const TEXT_SCALES: (f32, f32) = (0.5, 3.0);
+/// How far each level of the table of contents is indented, in points.
+const CONTENTS_INDENT: f32 = 14.0;
 /// The formats the reader opens, in the order it prefers them when a book has several.
 const READABLE_FORMATS: [&str; 5] = ["EPUB", "PDF", "CBZ", "CBR", "CB7"];
 
@@ -59,6 +62,10 @@ pub struct Reader {
     replies: Receiver<Reply>,
     /// How many sections the book has and how they are shaped, once it is open.
     sections: Option<(usize, Layout)>,
+    /// The book's table of contents, once it is open.
+    contents: Vec<TocEntry>,
+    /// Whether the table of contents is shown beside the page.
+    show_contents: bool,
     /// The section shown.
     section: usize,
     /// Where in the section, as last asked for.
@@ -136,6 +143,8 @@ impl Reader {
             views,
             replies,
             sections: None,
+            contents: Vec::new(),
+            show_contents: false,
             section: 0,
             scroll: Scroll::Offset(0),
             text_scale: 1.0,
@@ -175,7 +184,14 @@ impl Reader {
             if ui.ctx().input(|input| input.viewport().close_requested()) {
                 self.open = false;
             }
+            self.receive(ui.ctx());
             egui::Panel::top("reader_toolbar").show(ui, |ui| self.toolbar(ui));
+            if self.show_contents {
+                egui::Panel::left("reader_contents")
+                    .resizable(true)
+                    .default_size(240.0)
+                    .show(ui, |ui| self.contents_panel(ui));
+            }
             // Fixed pages may not fill the window; what is left is the theme's backdrop.
             let fill = match self.layout() {
                 Some(Layout::Fixed) => ui.visuals().extreme_bg_color,
@@ -190,6 +206,13 @@ impl Reader {
     /// The row of controls above the page.
     fn toolbar(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
+            let contents = egui::Button::selectable(self.show_contents, "Contents");
+            if ui
+                .add_enabled(!self.contents.is_empty(), contents)
+                .clicked()
+            {
+                self.show_contents = !self.show_contents;
+            }
             let (sections, layout) = self.sections.unwrap_or((0, Layout::Flowing));
             let noun = match layout {
                 Layout::Flowing => "chapter",
@@ -227,9 +250,41 @@ impl Reader {
         });
     }
 
+    /// The table of contents, each entry indented by its depth and leading to its place; the
+    /// entry for the section shown (the last one starting at or before it) is marked.
+    fn contents_panel(&mut self, ui: &mut Ui) {
+        let current = self
+            .contents
+            .iter()
+            .rposition(|entry| entry.location.section <= self.section);
+        let mut chosen = None;
+        egui::ScrollArea::vertical()
+            .auto_shrink(false)
+            .show(ui, |ui| {
+                for (index, entry) in self.contents.iter().enumerate() {
+                    ui.horizontal(|ui| {
+                        // Depths are small, far below f32's exact range.
+                        #[expect(clippy::cast_precision_loss, reason = "see above")]
+                        ui.add_space(entry.depth as f32 * CONTENTS_INDENT);
+                        let title = if entry.title.is_empty() {
+                            "(untitled)"
+                        } else {
+                            &entry.title
+                        };
+                        if ui.selectable_label(current == Some(index), title).clicked() {
+                            chosen = Some(index);
+                        }
+                    });
+                }
+            });
+        if let Some(entry) = chosen.and_then(|index| self.contents.get(index)) {
+            let location = entry.location.clone();
+            self.go_to_section(location.section, Scroll::to(&location.anchor));
+        }
+    }
+
     /// The page itself, with the keys and scrolling that move through the book.
     fn page_area(&mut self, ui: &mut Ui) {
-        self.receive(ui.ctx());
         if let Some(error) = &self.error {
             ui.colored_label(
                 Color32::DARK_RED,
@@ -255,12 +310,18 @@ impl Reader {
     fn receive(&mut self, ctx: &egui::Context) {
         loop {
             match self.replies.try_recv() {
-                Ok(Reply::Opened { sections, layout }) => {
+                Ok(Reply::Opened {
+                    sections,
+                    layout,
+                    contents,
+                }) => {
                     self.sections = Some((sections, layout));
+                    self.contents = contents;
                 }
                 Ok(Reply::Drawn(drawn)) => {
                     let Drawn {
                         section,
+                        asked,
                         scroll,
                         height,
                         window,
@@ -274,11 +335,17 @@ impl Reader {
                         height,
                         window,
                     };
-                    // The worker settles "the end" into an offset; keep it so later moves are
-                    // relative to where the reader really is.
-                    if section == self.section && self.scroll == Scroll::End {
+                    // The worker settles "the end", a fragment or a fraction into an offset; keep
+                    // it, so later moves start where the reader really is. The view asked for is
+                    // updated too, as it is now drawn: asking again would draw it twice.
+                    if section == self.section
+                        && asked == self.scroll
+                        && !matches!(asked, Scroll::Offset(_))
+                    {
                         self.scroll = Scroll::Offset(scroll);
-                        self.requested = None;
+                        if let Some(view) = &mut self.requested {
+                            view.scroll = Scroll::Offset(scroll);
+                        }
                     }
                     if let Some(page) = &mut self.page {
                         page.texture.set(image, TextureOptions::LINEAR);
@@ -352,6 +419,8 @@ impl Reader {
         let current = match self.scroll {
             Scroll::Offset(offset) => offset.min(bottom),
             Scroll::End => bottom,
+            // Not settled into an offset yet: move from where the picture shown was drawn.
+            Scroll::Fragment(_) | Scroll::Fraction(_) => shown.scroll,
         };
         let turns_page = delta.abs() >= page_step;
         if turns_page && delta > 0.0 && current >= bottom {

@@ -35,6 +35,7 @@ pub mod pdf;
 pub mod render;
 mod replace;
 pub mod thumbnail;
+pub mod toc;
 pub mod tree;
 pub mod txt;
 pub mod values;
