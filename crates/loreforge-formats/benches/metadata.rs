@@ -728,6 +728,9 @@ fn reader_benchmarks(criterion: &mut Criterion) {
         height: 1400,
         scale: 1.5,
     };
+    criterion.bench_function("epub_search_chapter", |bench| {
+        bench.iter(|| book.search(black_box("twin moons")).expect("search"));
+    });
     criterion.bench_function("epub_lay_out_chapter", |bench| {
         bench.iter(|| book.lay_out(0, black_box(window)).expect("lay out"));
     });

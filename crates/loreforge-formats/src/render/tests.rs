@@ -237,6 +237,17 @@ fn fragments_are_found_at_their_offset() {
 }
 
 #[test]
+fn matches_are_found_at_the_element_holding_them() {
+    let page = r#"<body style="margin: 0"><p style="margin: 0; height: 300px">A needle</p>
+<div style="height: 400px"></div><p style="margin: 0">Another <em>Needle</em></p></body>"#;
+    let (laid_out, _) = lay_out(page, "p.html", WINDOW, &[]);
+    assert_eq!(laid_out.search_offset("needle", 0), Some(0));
+    assert_eq!(laid_out.search_offset("needle", 1), Some(700));
+    assert_eq!(laid_out.search_offset("needle", 2), None);
+    assert_eq!(laid_out.search_offset("thread", 0), None);
+}
+
+#[test]
 fn pages_are_read_by_their_extension() {
     assert_eq!(PageKind::of("a/b.XHTML"), PageKind::Xhtml);
     assert_eq!(PageKind::of("b.xml"), PageKind::Xhtml);

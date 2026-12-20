@@ -134,6 +134,14 @@ All notable changes to LoreForge are recorded here. The format follows
   styled title page takes about 26 ms. The `render` feature of `loreforge-formats`, on by
   default, includes the engine (about 18 MB of the release binary); without it such books have
   no cover, as before.
+- Search in the reader: type in "Find in book" (Ctrl+F puts the cursor there) and press Enter
+  or Find; the matches are listed beside the page, each with its context under the title of the
+  part of the book it is in, and choosing one scrolls to it. Case is ignored, and white space
+  matches any run of white space, across elements. `epub::Book::search` searches every page on
+  all cores, parsing each but laying none out; `render::search_page` searches one page and
+  `LaidOutPage::search_offset` finds where a match is shown. A whole real book is searched in 5
+  to 22 ms. PDFs and comics cannot be searched yet. The reader's toolbar wraps onto a second row
+  in a narrow window, and its keys do not turn pages while the search box has the cursor.
 - Table of contents in the reader: "Contents" shows the book's contents beside the page,
   indented by level, with the entry for the section being read marked; choosing an entry goes
   there (to the anchor inside an EPUB chapter, or the height on a PDF page that the entry names).

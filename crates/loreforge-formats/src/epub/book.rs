@@ -5,6 +5,7 @@ use std::fs::File;
 use std::io::{BufReader, Read, Seek};
 use std::path::Path;
 
+use rayon::prelude::*;
 use zip::ZipArchive;
 
 use super::cover::{OBFUSCATION_ALGORITHMS, encryption_entries};
@@ -14,7 +15,7 @@ use crate::FormatError;
 use crate::archive::entry_bytes;
 use crate::cover::opf::Lenient;
 use crate::cover::{folder_of, resolve};
-use crate::render::{LaidOutPage, Window};
+use crate::render::{LaidOutPage, SearchHit, Window, search_page};
 use crate::toc::{Anchor, Location, TocEntry};
 use crate::tree::{Element, parse_root};
 
@@ -142,6 +143,39 @@ impl<R: Read + Seek> Book<R> {
                 })
             })
             .collect()
+    }
+
+    /// The matches of `query` in the book's pages, in reading order (see
+    /// [`crate::render::search_page`] for how text is matched). Pages missing from the archive
+    /// are skipped. The pages are read one after another, then searched on every core.
+    ///
+    /// # Errors
+    ///
+    /// [`FormatError::Zip`] or [`FormatError::Io`] if an entry cannot be read.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use loreforge_formats::epub::Book;
+    ///
+    /// let mut book = Book::open("Dune.epub".as_ref())?;
+    /// for hit in book.search("spice")? {
+    ///     println!("page {}: {}", hit.section + 1, hit.snippet);
+    /// }
+    /// # Ok::<(), loreforge_formats::FormatError>(())
+    /// ```
+    pub fn search(&mut self, query: &str) -> Result<Vec<SearchHit>, FormatError> {
+        let mut pages = Vec::with_capacity(self.spine.len());
+        for (section, name) in self.spine.iter().enumerate() {
+            if let Some(page) = entry_bytes(&mut self.archive, name)? {
+                pages.push((section, name.as_str(), page));
+            }
+        }
+        // `par_iter` spreads the pages over rayon's threads; `collect` keeps their order.
+        Ok(pages
+            .par_iter()
+            .flat_map_iter(|(section, name, page)| search_page(page, name, query, *section))
+            .collect())
     }
 
     /// The page at `index` in the spine, laid out in `window` with the stylesheets, pictures and
@@ -359,5 +393,28 @@ mod tests {
         assert_eq!(entries[0].title, "From the NCX");
 
         assert_eq!(with(&[]).table_of_contents(), [], "neither can be read");
+    }
+
+    #[test]
+    fn the_whole_book_is_searched_in_reading_order() {
+        let second: &[u8] = b"<html xmlns=\"http://www.w3.org/1999/xhtml\"><body><p>More text, more TEXT</p></body></html>";
+        let data = book(
+            MANIFEST,
+            r#"<itemref idref="b"/><itemref idref="a"/>"#,
+            &[
+                ("OEBPS/text/one.xhtml", PAGE),
+                ("OEBPS/text/my two.xhtml", second),
+            ],
+        );
+        let mut book = Book::from_reader(Cursor::new(data)).expect("a book");
+
+        let hits = book.search("text").expect("searched");
+
+        let found: Vec<(usize, usize)> = hits
+            .iter()
+            .map(|hit| (hit.section, hit.occurrence))
+            .collect();
+        assert_eq!(found, [(0, 0), (0, 1), (1, 0)]);
+        assert_eq!(hits[2].snippet, "Text");
     }
 }

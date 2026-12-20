@@ -19,10 +19,10 @@ use eframe::egui::{
     ViewportBuilder, ViewportId, pos2,
 };
 use loreforge_core::library::model::Book;
-use loreforge_formats::render::Window;
+use loreforge_formats::render::{SearchHit, Window};
 use loreforge_formats::toc::TocEntry;
 
-use self::worker::{Channels, Drawn, Layout, Reply, Scroll, View};
+use self::worker::{Channels, Drawn, Layout, MAX_HITS, Reply, Request, Scroll, View};
 
 /// How far one line of the scroll wheel or an arrow key moves, in points.
 const LINE_STEP: f32 = 40.0;
@@ -30,6 +30,10 @@ const LINE_STEP: f32 = 40.0;
 const PAGE_OVERLAP: f32 = 0.1;
 /// Smallest and largest text size, as a multiple of the default.
 const TEXT_SCALES: (f32, f32) = (0.5, 3.0);
+/// Ctrl+F (Cmd+F on a Mac): put the cursor in the search box.
+const FIND: egui::KeyboardShortcut = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, Key::F);
+/// How wide the search box is, in points.
+const SEARCH_WIDTH: f32 = 160.0;
 /// How far each level of the table of contents is indented, in points.
 const CONTENTS_INDENT: f32 = 14.0;
 /// The formats the reader opens, in the order it prefers them when a book has several.
@@ -56,8 +60,8 @@ pub struct Reader {
     title: String,
     /// The window's identity, so egui keeps its state between frames.
     viewport: ViewportId,
-    /// Sends views to the worker.
-    views: Sender<View>,
+    /// Sends requests to the worker.
+    requests: Sender<Request>,
     /// Receives the worker's replies.
     replies: Receiver<Reply>,
     /// How many sections the book has and how they are shaped, once it is open.
@@ -66,6 +70,10 @@ pub struct Reader {
     contents: Vec<TocEntry>,
     /// Whether the table of contents is shown beside the page.
     show_contents: bool,
+    /// The text in the search box.
+    search_query: String,
+    /// The last search, while its results are shown.
+    search: Option<Search>,
     /// The section shown.
     section: usize,
     /// Where in the section, as last asked for.
@@ -80,6 +88,17 @@ pub struct Reader {
     error: Option<String>,
     /// Whether the window is still open.
     open: bool,
+}
+
+/// A search and its results.
+#[derive(Debug)]
+struct Search {
+    /// What was searched for.
+    query: String,
+    /// The matches, once the worker has found them.
+    hits: Option<Vec<SearchHit>>,
+    /// The match last chosen.
+    chosen: Option<usize>,
 }
 
 /// The latest picture, and what it shows.
@@ -126,10 +145,10 @@ impl Reader {
     ///
     /// Returns an error if the worker thread cannot be started.
     pub fn open(path: PathBuf, title: &str, ctx: &egui::Context) -> std::io::Result<Self> {
-        let (views, worker_views) = channel();
+        let (requests, worker_requests) = channel();
         let (worker_replies, replies) = channel();
         let channels = Channels {
-            views: worker_views,
+            requests: worker_requests,
             replies: worker_replies,
             ctx: ctx.clone(),
         };
@@ -140,11 +159,13 @@ impl Reader {
         Ok(Self {
             title: title.to_owned(),
             viewport: ViewportId::from_hash_of(("reader", title)),
-            views,
+            requests,
             replies,
             sections: None,
             contents: Vec::new(),
             show_contents: false,
+            search_query: String::new(),
+            search: None,
             section: 0,
             scroll: Scroll::Offset(0),
             text_scale: 1.0,
@@ -192,6 +213,12 @@ impl Reader {
                     .default_size(240.0)
                     .show(ui, |ui| self.contents_panel(ui));
             }
+            if self.search.is_some() {
+                egui::Panel::right("reader_search")
+                    .resizable(true)
+                    .default_size(280.0)
+                    .show(ui, |ui| self.search_panel(ui));
+            }
             // Fixed pages may not fill the window; what is left is the theme's backdrop.
             let fill = match self.layout() {
                 Some(Layout::Fixed) => ui.visuals().extreme_bg_color,
@@ -203,9 +230,10 @@ impl Reader {
         });
     }
 
-    /// The row of controls above the page.
+    /// The controls above the page.
     fn toolbar(&mut self, ui: &mut Ui) {
-        ui.horizontal(|ui| {
+        // Wrapped, so a narrow window shows every control on a second row.
+        ui.horizontal_wrapped(|ui| {
             let contents = egui::Button::selectable(self.show_contents, "Contents");
             if ui
                 .add_enabled(!self.contents.is_empty(), contents)
@@ -233,8 +261,10 @@ impl Reader {
                 };
                 ui.label(format!("{noun} {} of {sections}", self.section + 1));
             }
-            // Only flowing text can be made larger; fixed pages are drawn as they are.
+            // Only flowing text can be made larger or searched; fixed pages are pictures.
             if layout == Layout::Flowing {
+                ui.separator();
+                self.search_box(ui);
                 ui.separator();
                 if ui.button("Smaller text").clicked() {
                     self.set_text_scale(self.text_scale / 1.1);
@@ -248,6 +278,104 @@ impl Reader {
                 self.open = false;
             }
         });
+    }
+
+    /// The search box and its button; Enter or the button searches, Ctrl+F puts the cursor in
+    /// the box.
+    fn search_box(&mut self, ui: &mut Ui) {
+        let field = ui.add(
+            egui::TextEdit::singleline(&mut self.search_query)
+                .hint_text("Find in book")
+                .desired_width(SEARCH_WIDTH),
+        );
+        if ui.input_mut(|input| input.consume_shortcut(&FIND)) {
+            field.request_focus();
+        }
+        let entered = field.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter));
+        if (ui.button("Find").clicked() || entered) && !self.search_query.trim().is_empty() {
+            let query = self.search_query.trim().to_owned();
+            // As for views, a failed send means the worker is gone and nothing more happens.
+            let _ = self.requests.send(Request::Search(query.clone()));
+            self.search = Some(Search {
+                query,
+                hits: None,
+                chosen: None,
+            });
+        }
+    }
+
+    /// The search's results: each match's context under the title of the part of the book it
+    /// is in; choosing one goes there.
+    fn search_panel(&mut self, ui: &mut Ui) {
+        let Some(search) = &self.search else {
+            return;
+        };
+        let mut close = false;
+        let mut chosen = None;
+        ui.horizontal(|ui| {
+            let summary = match &search.hits {
+                None => format!("Searching for \"{}\"", search.query),
+                Some(hits) if hits.len() >= MAX_HITS => {
+                    format!("The first {MAX_HITS} matches for \"{}\"", search.query)
+                }
+                Some(hits) if hits.len() == 1 => format!("1 match for \"{}\"", search.query),
+                Some(hits) => format!("{} matches for \"{}\"", hits.len(), search.query),
+            };
+            ui.label(summary);
+            close = ui.button("Close results").clicked();
+        });
+        ui.separator();
+        if let Some(hits) = &search.hits {
+            egui::ScrollArea::vertical()
+                .auto_shrink(false)
+                .show(ui, |ui| {
+                    for (index, hit) in hits.iter().enumerate() {
+                        ui.label(egui::RichText::new(self.section_title(hit.section)).weak());
+                        let button = egui::Button::selectable(
+                            search.chosen == Some(index),
+                            hit.snippet.as_str(),
+                        )
+                        .wrap_mode(egui::TextWrapMode::Wrap);
+                        if ui.add(button).clicked() {
+                            chosen = Some(index);
+                        }
+                    }
+                });
+        } else {
+            ui.spinner();
+        }
+        if close {
+            self.search = None;
+        } else if let Some(index) = chosen {
+            self.go_to_hit(index);
+        }
+    }
+
+    /// Go to match `index` of the search shown.
+    fn go_to_hit(&mut self, index: usize) {
+        let Some(search) = &mut self.search else {
+            return;
+        };
+        let Some(hit) = search.hits.as_ref().and_then(|hits| hits.get(index)) else {
+            return;
+        };
+        let (section, occurrence) = (hit.section, hit.occurrence);
+        let query = search.query.clone();
+        search.chosen = Some(index);
+        self.go_to_section(section, Scroll::Match { query, occurrence });
+    }
+
+    /// The title of the part of the book `section` is in: the last table of contents entry
+    /// starting at or before it, else its number.
+    fn section_title(&self, section: usize) -> String {
+        self.contents
+            .iter()
+            .rev()
+            .find(|entry| entry.location.section <= section && !entry.title.is_empty())
+            .map_or_else(
+                || format!("Chapter {}", section + 1),
+                |entry| entry.title.clone(),
+            )
     }
 
     /// The table of contents, each entry indented by its depth and leading to its place; the
@@ -356,6 +484,13 @@ impl Reader {
                         self.page = Some(Page { texture, shown });
                     }
                 }
+                Ok(Reply::Found { query, hits }) => {
+                    if let Some(search) =
+                        self.search.as_mut().filter(|search| search.query == query)
+                    {
+                        search.hits = Some(hits);
+                    }
+                }
                 Ok(Reply::Failed(error)) => self.error = Some(error),
                 Err(TryRecvError::Empty | TryRecvError::Disconnected) => return,
             }
@@ -369,6 +504,16 @@ impl Reader {
         #[expect(clippy::cast_precision_loss, reason = "see above")]
         let page_step = window.height as f32 * (1.0 - PAGE_OVERLAP);
         let line_step = LINE_STEP * pixels_per_point;
+        // Keys typed into the search box are not for turning pages.
+        if ui.ctx().egui_wants_keyboard_input() {
+            if response.hovered() {
+                let wheel = ui.ctx().input(|input| input.smooth_scroll_delta.y);
+                if wheel != 0.0 {
+                    self.scroll_by(-wheel * pixels_per_point, page_step, window);
+                }
+            }
+            return;
+        }
         let (wheel, keys) = ui.ctx().input(|input| {
             let keys = [
                 (Key::PageDown, page_step),
@@ -420,7 +565,7 @@ impl Reader {
             Scroll::Offset(offset) => offset.min(bottom),
             Scroll::End => bottom,
             // Not settled into an offset yet: move from where the picture shown was drawn.
-            Scroll::Fragment(_) | Scroll::Fraction(_) => shown.scroll,
+            Scroll::Fragment(_) | Scroll::Fraction(_) | Scroll::Match { .. } => shown.scroll,
         };
         let turns_page = delta.abs() >= page_step;
         if turns_page && delta > 0.0 && current >= bottom {
@@ -480,7 +625,7 @@ impl Reader {
         if self.requested.as_ref() != Some(&view) {
             // The worker only stops when the window drops its end, so sending cannot fail
             // while the reader exists unless the worker panicked; then nothing more is drawn.
-            let _ = self.views.send(view.clone());
+            let _ = self.requests.send(Request::Show(view.clone()));
             self.requested = Some(view);
         }
     }

@@ -11,7 +11,7 @@ use loreforge_formats::comic::Comic;
 use loreforge_formats::epub::Book;
 use loreforge_formats::paged::PagedBook;
 use loreforge_formats::pdf::Document;
-use loreforge_formats::render::{LaidOutPage, Window};
+use loreforge_formats::render::{LaidOutPage, SearchHit, Window};
 use loreforge_formats::toc::{Anchor, TocEntry};
 
 /// Where in a section to show.
@@ -26,6 +26,9 @@ pub enum Scroll {
     Fragment(String),
     /// This far down, from 0 at the top to 1 at the bottom.
     Fraction(f32),
+    /// Where the element holding match number `occurrence` (from 0) of `query` starts; the top
+    /// if there is no such match.
+    Match { query: String, occurrence: usize },
 }
 
 impl Scroll {
@@ -39,19 +42,19 @@ impl Scroll {
     }
 
     /// The offset in device pixels this asks for in a section `height` pixels tall seen
-    /// through a window `window_height` tall, finding fragments with `fragment_offset`; never
-    /// past where the section's end reaches the window's bottom.
+    /// through a window `window_height` tall, finding fragments and matches in the page with
+    /// `locate`; never past where the section's end reaches the window's bottom.
     fn offset_in(
         &self,
         height: u32,
         window_height: u32,
-        fragment_offset: impl FnOnce(&str) -> Option<u32>,
+        locate: impl FnOnce(&Self) -> Option<u32>,
     ) -> u32 {
         let bottom = height.saturating_sub(window_height);
         let offset = match self {
             Self::Offset(offset) => *offset,
             Self::End => bottom,
-            Self::Fragment(id) => fragment_offset(id).unwrap_or(0),
+            Self::Fragment(_) | Self::Match { .. } => locate(self).unwrap_or(0),
             Self::Fraction(fraction) => {
                 // A fraction of a section's height is a small non-negative number of pixels.
                 #[expect(
@@ -67,6 +70,18 @@ impl Scroll {
         offset.min(bottom)
     }
 }
+
+/// What the window asks the worker for.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Request {
+    /// Draw a view.
+    Show(View),
+    /// Find text in the book.
+    Search(String),
+}
+
+/// Most matches a search lists.
+pub const MAX_HITS: usize = 1000;
 
 /// What the window wants the worker to draw.
 #[derive(Debug, Clone, PartialEq)]
@@ -99,6 +114,8 @@ pub enum Reply {
     },
     /// A view was drawn.
     Drawn(Drawn),
+    /// A search finished: the query, and its first [`MAX_HITS`] matches in reading order.
+    Found { query: String, hits: Vec<SearchHit> },
     /// The book or a section could not be read.
     Failed(String),
 }
@@ -122,8 +139,8 @@ pub struct Drawn {
 
 /// The worker's ends of its channels to the window.
 pub struct Channels {
-    /// The views the window asks for.
-    pub views: Receiver<View>,
+    /// What the window asks for.
+    pub requests: Receiver<Request>,
     /// Where the replies go.
     pub replies: Sender<Reply>,
     /// The window's context, asked to redraw when a reply is sent.
@@ -174,6 +191,18 @@ impl OpenBook {
         }
     }
 
+    /// The first [`MAX_HITS`] matches of `query`; text is found in EPUBs only, for now.
+    fn search(&mut self, query: &str) -> Result<Vec<SearchHit>, FormatError> {
+        match self {
+            Self::Flowing(book, _) => {
+                let mut hits = book.search(query)?;
+                hits.truncate(MAX_HITS);
+                Ok(hits)
+            }
+            Self::Fixed(..) => Ok(Vec::new()),
+        }
+    }
+
     /// The book's table of contents; comics have none.
     fn contents(&mut self) -> Vec<TocEntry> {
         match self {
@@ -197,7 +226,13 @@ impl OpenBook {
                 let height = page.content_height();
                 let scroll = view
                     .scroll
-                    .offset_in(height, window.height, |id| page.fragment_offset(id));
+                    .offset_in(height, window.height, |scroll| match scroll {
+                        Scroll::Fragment(id) => page.fragment_offset(id),
+                        Scroll::Match { query, occurrence } => {
+                            page.search_offset(query, *occurrence)
+                        }
+                        Scroll::Offset(_) | Scroll::End | Scroll::Fraction(_) => None,
+                    });
                 let picture = page.draw(scroll);
                 *current = Some((view.section, page));
                 Ok(Drawn {
@@ -258,12 +293,28 @@ pub fn work(path: &Path, channels: &Channels) {
     }) {
         return;
     }
-    // `recv` waits for the next view; the window closing its end ends the loop.
-    while let Ok(mut view) = channels.views.recv() {
-        // Only the latest view matters: skip any the window sent while this one was drawn.
-        while let Ok(later) = channels.views.try_recv() {
-            view = later;
+    // `recv` waits for the next request; the window closing its end ends the loop.
+    while let Ok(first) = channels.requests.recv() {
+        // Searches are answered in order; of the views asked for meanwhile, only the latest
+        // matters, so it alone is drawn.
+        let mut view = None;
+        for request in std::iter::once(first).chain(channels.requests.try_iter()) {
+            match request {
+                Request::Show(asked) => view = Some(asked),
+                Request::Search(query) => {
+                    let reply = book.search(&query).map_or_else(
+                        |error| Reply::Failed(error.to_string()),
+                        |hits| Reply::Found { query, hits },
+                    );
+                    if !channels.send(reply) {
+                        return;
+                    }
+                }
+            }
         }
+        let Some(view) = view else {
+            continue;
+        };
         let reply = book
             .draw(&view)
             .map_or_else(|error| Reply::Failed(error.to_string()), Reply::Drawn);

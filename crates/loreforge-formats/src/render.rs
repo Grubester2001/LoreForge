@@ -30,6 +30,11 @@ use crate::{FormatError, html};
 /// between them; the URL's path is the entry's name.
 const SCHEME: &str = "book";
 
+mod search;
+
+pub use search::SearchHit;
+use search::{PageText, fold};
+
 /// The window a page is laid out in and drawn to.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Window {
@@ -175,19 +180,7 @@ impl LaidOutPage {
             // `..` fills the remaining fields from `DocumentConfig::default()`.
             ..DocumentConfig::default()
         };
-        // The image viewers link to the file by its own name, relative to the page's URL.
-        let file_name = url_escape(name.rsplit('/').next().unwrap_or(name));
-        let mut document = match PageKind::of(name) {
-            PageKind::Xhtml => HtmlDocument::from_xml(&html::decode(page), config),
-            PageKind::Html => HtmlDocument::from_html(&html::decode(page), config),
-            PageKind::Svg => HtmlDocument::from_html(
-                &format!(r#"<html><body style="margin: 0"><img src="{file_name}"></body></html>"#),
-                config,
-            ),
-            PageKind::Image => HtmlDocument::from_html(&image_view(&file_name), config),
-            PageKind::Text => HtmlDocument::from_html(&text_view(&html::decode(page)), config),
-        }
-        .into_inner();
+        let mut document = parse(page, name, config);
         load_resources(&mut document, &receiver, &mut load)?;
         document.resolve_at_time_origin();
         Ok(Self {
@@ -262,8 +255,24 @@ impl LaidOutPage {
     /// nearest ancestor with a box starts.
     #[must_use]
     pub fn fragment_offset(&self, fragment: &str) -> Option<u32> {
-        let target = self.document.get_fragment_target(fragment)?;
-        let top = self.top_of(target)?;
+        self.offset_of(self.document.get_fragment_target(fragment)?)
+    }
+
+    /// The position, in device pixels from the top of the page, of the start of the element
+    /// holding match number `occurrence` (from 0) of `query`, as [`search_page`] finds them.
+    #[must_use]
+    pub fn search_offset(&self, query: &str, occurrence: usize) -> Option<u32> {
+        let text = PageText::of(&self.document);
+        let start = *text.matches(&fold(query)).get(occurrence)?;
+        let node = text.node_at(start)?;
+        // Text nodes have no box of their own: the element holding the text stands in.
+        self.offset_of(self.document.get_node(node)?.parent?)
+    }
+
+    /// The position, in device pixels from the top of the page, of `node` (see
+    /// [`Self::top_of`]).
+    fn offset_of(&self, node: NodeId) -> Option<u32> {
+        let top = self.top_of(node)?;
         // The rectangle is relative to the current scroll position.
         let scroll = self.document.viewport_scroll().y;
         // Offsets are small positive numbers of pixels.
@@ -303,6 +312,46 @@ impl LaidOutPage {
             current = parent;
         }
     }
+}
+
+/// The matches of `query` in the book page `page`, named `name` (see [`LaidOutPage::new`]), as
+/// hits in `section`: case is ignored, and white space in the query or between blocks matches
+/// any run of white space. Only the page's text is parsed; nothing is laid out or loaded.
+///
+/// # Examples
+///
+/// ```
+/// use loreforge_formats::render::search_page;
+///
+/// let hits = search_page(b"<p>The spice must flow.</p>", "text/one.html", "SPICE", 0);
+/// assert_eq!(hits.len(), 1);
+/// assert_eq!(hits[0].snippet, "The spice must flow.");
+/// ```
+#[must_use]
+pub fn search_page(page: &[u8], name: &str, query: &str, section: usize) -> Vec<SearchHit> {
+    let config = DocumentConfig {
+        base_url: Some(format!("{SCHEME}:///{name}")),
+        ..DocumentConfig::default()
+    };
+    PageText::of(&parse(page, name, config)).hits(&fold(query), section)
+}
+
+/// The document of the book page `page`, named `name`, shown as a browser shows a file with its
+/// extension (see [`PageKind`]).
+fn parse(page: &[u8], name: &str, config: DocumentConfig) -> BaseDocument {
+    // The image viewers link to the file by its own name, relative to the page's URL.
+    let file_name = url_escape(name.rsplit('/').next().unwrap_or(name));
+    match PageKind::of(name) {
+        PageKind::Xhtml => HtmlDocument::from_xml(&html::decode(page), config),
+        PageKind::Html => HtmlDocument::from_html(&html::decode(page), config),
+        PageKind::Svg => HtmlDocument::from_html(
+            &format!(r#"<html><body style="margin: 0"><img src="{file_name}"></body></html>"#),
+            config,
+        ),
+        PageKind::Image => HtmlDocument::from_html(&image_view(&file_name), config),
+        PageKind::Text => HtmlDocument::from_html(&text_view(&html::decode(page)), config),
+    }
+    .into_inner()
 }
 
 /// The bytes of the rasterizer's output for `window`: four (red, green, blue, alpha) per pixel.

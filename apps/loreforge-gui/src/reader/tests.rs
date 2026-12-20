@@ -141,7 +141,10 @@ fn settle(harness: &mut Harness<'_, Reader>) {
                                     == offset.min(shown.height.saturating_sub(shown.window.height))
                             }
                             // Settled into an offset once drawn.
-                            Scroll::End | Scroll::Fragment(_) | Scroll::Fraction(_) => false,
+                            Scroll::End
+                            | Scroll::Fragment(_)
+                            | Scroll::Fraction(_)
+                            | Scroll::Match { .. } => false,
                         }
                 })
             });
@@ -242,6 +245,45 @@ fn the_table_of_contents_leads_to_its_entries() {
     harness.get_by_label("Chapter 1").click();
     settle(&mut harness);
     assert_eq!(drawn(&harness), (0, 0));
+}
+
+#[test]
+fn search_lists_matches_and_leads_to_them() {
+    let deep = r#"<div style="height:1500px"></div><p id="deep" style="margin:0">Find the
+        needle here</p><div style="height:1500px"></div>"#;
+    let (_folder, mut harness) = harness(&[SHORT, deep], Theme::Dark);
+    settle(&mut harness);
+
+    "Needle".clone_into(&mut harness.state_mut().search_query);
+    harness.get_by_label("Find").click();
+    let start = Instant::now();
+    while harness
+        .state()
+        .search
+        .as_ref()
+        .is_none_or(|search| search.hits.is_none())
+    {
+        assert!(
+            start.elapsed() < Duration::from_secs(20),
+            "the search never finished"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+        harness.step();
+    }
+    harness.step();
+
+    harness.get_by_label("1 match for \"Needle\"");
+    harness.get_by_label("Find the needle here").click();
+    settle(&mut harness);
+    assert_eq!(
+        drawn(&harness),
+        (1, 1500),
+        "the reader scrolls to the match"
+    );
+
+    harness.get_by_label("Close results").click();
+    harness.step();
+    assert!(harness.state().search.is_none());
 }
 
 #[test]
