@@ -33,12 +33,14 @@ const SCHEME: &str = "book";
 mod marks;
 mod position;
 mod search;
+mod speech;
 mod style;
 
 pub use marks::{Selection, TextRect, compare_places};
 pub use position::Place;
 pub use search::SearchHit;
 use search::{PageText, fold};
+pub use speech::Sentence;
 pub use style::{Colours, Font, PageStyle};
 
 /// The window a page is laid out in and drawn to.

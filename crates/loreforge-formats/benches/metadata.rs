@@ -774,6 +774,10 @@ fn reader_benchmarks(criterion: &mut Criterion) {
     criterion.bench_function("epub_draw_chapter_view", |bench| {
         bench.iter(|| page.draw(black_box(middle)));
     });
+    let middle_place = page.place_at(middle).expect("text is shown").path;
+    criterion.bench_function("epub_sentences_to_read_aloud", |bench| {
+        bench.iter(|| page.sentences(black_box(Some(middle_place.as_str()))));
+    });
     criterion.bench_function("epub_find_place", |bench| {
         bench.iter(|| page.place_at(black_box(middle)).expect("text is shown"));
     });

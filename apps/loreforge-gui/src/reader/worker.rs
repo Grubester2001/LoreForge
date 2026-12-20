@@ -12,7 +12,9 @@ use loreforge_formats::comic::Comic;
 use loreforge_formats::epub::Book;
 use loreforge_formats::paged::PagedBook;
 use loreforge_formats::pdf::Document;
-use loreforge_formats::render::{LaidOutPage, PageStyle, SearchHit, Selection, TextRect, Window};
+use loreforge_formats::render::{
+    LaidOutPage, PageStyle, SearchHit, Selection, Sentence, TextRect, Window,
+};
 use loreforge_formats::toc::{Anchor, TocEntry};
 
 /// Where in a section to show.
@@ -93,15 +95,28 @@ pub enum Request {
         from: [f32; 2],
         to: [f32; 2],
     },
-    /// Outline these highlights wherever their section is drawn, in place of those before.
+    /// Outline these ranges (highlights, and the sentence being read aloud) wherever their
+    /// section is drawn, in place of those before.
     Highlights(Vec<Range>),
+    /// The sentences of `section` to read aloud, from the one at the top of the view drawn last
+    /// of it, scrolled down `scroll` device pixels.
+    Sentences { section: usize, scroll: u32 },
 }
 
-/// A highlighted range of the book's text, as the worker outlines it.
+/// What a range of the text is outlined for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outline {
+    /// A highlight.
+    Highlight(HighlightId),
+    /// The sentence being read aloud.
+    Spoken,
+}
+
+/// An outlined range of the book's text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Range {
-    /// The highlight.
-    pub id: HighlightId,
+    /// What it is outlined for.
+    pub id: Outline,
     /// Its section.
     pub section: usize,
     /// Where it starts, as a place in the text.
@@ -110,9 +125,9 @@ pub struct Range {
     pub end: String,
 }
 
-/// The outline of part of a highlight: a rectangle of it, in device pixels from the section's
-/// top left.
-pub type Mark = (HighlightId, TextRect);
+/// The outline of part of a range: what it is outlined for, and a rectangle of it, in device
+/// pixels from the section's top left.
+pub type Mark = (Outline, TextRect);
 
 /// Most matches a search lists.
 pub const MAX_HITS: usize = 1000;
@@ -168,6 +183,12 @@ pub enum Reply {
     },
     /// The highlights of `section` as last drawn, outlined anew after they changed.
     Marked { section: usize, marks: Vec<Mark> },
+    /// The sentences asked for with [`Request::Sentences`], or `None` if the section is not
+    /// the one drawn last (or is a fixed page, which has no text).
+    Sentences {
+        section: usize,
+        sentences: Option<Vec<Sentence>>,
+    },
     /// The book or a section could not be read.
     Failed(String),
 }
@@ -294,6 +315,18 @@ impl OpenBook {
         #[expect(clippy::cast_precision_loss, reason = "see above")]
         let fraction = scroll as f32 / height.max(1) as f32;
         (Anchor::Fraction(fraction), String::new())
+    }
+
+    /// The sentences of `section` from the one at the top of the view `scroll` device pixels
+    /// down, if it is the section last drawn and is flowing text.
+    fn sentences(&self, section: usize, scroll: u32) -> Option<Vec<Sentence>> {
+        match self {
+            Self::Flowing(_, Some((shown, _, page))) if *shown == section => {
+                let from = page.place_at(scroll).map(|place| place.path);
+                Some(page.sentences(from.as_deref()))
+            }
+            Self::Flowing(..) | Self::Fixed(..) => None,
+        }
     }
 
     /// The text of `section` between `from` and `to`, if it is the section last drawn and shows
@@ -437,6 +470,12 @@ pub fn work(path: &Path, channels: &Channels) {
                         |hits| Reply::Found { query, hits },
                     );
                     if !channels.send(reply) {
+                        return;
+                    }
+                }
+                Request::Sentences { section, scroll } => {
+                    let sentences = book.sentences(section, scroll);
+                    if !channels.send(Reply::Sentences { section, sentences }) {
                         return;
                     }
                 }

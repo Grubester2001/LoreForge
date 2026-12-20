@@ -802,3 +802,87 @@ fn windows_are_sized_in_device_pixels() {
         }
     );
 }
+
+/// A voice that notes what it is asked to say; while `hold` is set, it keeps speaking each
+/// sentence until `busy` is cleared.
+#[derive(Debug, Default, Clone)]
+struct StandInVoice {
+    /// What it was asked to say, in order. (`Rc<RefCell<..>>` is a shared, changeable value,
+    /// so the test keeps a handle on what the reader's copy notes.)
+    said: std::rc::Rc<std::cell::RefCell<Vec<String>>>,
+    /// Whether each sentence keeps it speaking.
+    hold: std::rc::Rc<std::cell::Cell<bool>>,
+    /// Whether it is speaking.
+    busy: std::rc::Rc<std::cell::Cell<bool>>,
+}
+
+impl Voice for StandInVoice {
+    fn speak(&mut self, text: &str) -> Result<(), String> {
+        self.said.borrow_mut().push(text.to_owned());
+        self.busy.set(self.hold.get());
+        Ok(())
+    }
+
+    fn is_speaking(&self) -> bool {
+        self.busy.get()
+    }
+
+    fn stop(&mut self) {
+        self.busy.set(false);
+    }
+}
+
+/// Whether the reader's page outlines the sentence being read.
+fn outlines_spoken(reader: &Reader) -> bool {
+    reader.page.as_ref().is_some_and(|page| {
+        page.marks
+            .iter()
+            .any(|(id, _)| *id == worker::Outline::Spoken)
+    })
+}
+
+#[test]
+fn reading_aloud_speaks_and_outlines_each_sentence_into_the_next_chapter() {
+    let (_folder, mut harness) = harness(
+        &["<p>One. Two.</p>", "<h1>Next</h1><p>Three.</p>"],
+        Theme::Dark,
+    );
+    settle(&mut harness);
+    let voice = StandInVoice::default();
+    voice.hold.set(true);
+    harness.state_mut().voice = Some(Box::new(voice.clone()));
+
+    harness.get_by_label("Read aloud").click();
+    wait_for(&mut harness, outlines_spoken);
+
+    assert_eq!(*voice.said.borrow(), ["One."]);
+    harness.get_by_label("Stop reading");
+    voice.hold.set(false);
+    voice.busy.set(false);
+    wait_for(&mut harness, |reader| !reader.reading_aloud());
+    assert_eq!(*voice.said.borrow(), ["One.", "Two.", "Next", "Three."]);
+    assert_eq!(drawn(&harness).0, 1, "the next chapter is shown");
+    wait_for(&mut harness, |reader| !outlines_spoken(reader));
+}
+
+#[test]
+fn stopping_silences_the_voice_and_starting_again_begins_at_the_view() {
+    let (_folder, mut harness) = harness(&["<p>One. Two. Three.</p>"], Theme::Dark);
+    settle(&mut harness);
+    let voice = StandInVoice::default();
+    voice.hold.set(true);
+    harness.state_mut().voice = Some(Box::new(voice.clone()));
+    harness.get_by_label("Read aloud").click();
+    wait_for(&mut harness, outlines_spoken);
+
+    harness.get_by_label("Stop reading").click();
+    harness.step();
+    harness.step();
+
+    assert!(!voice.busy.get(), "the voice is silenced");
+    assert!(!harness.state().reading_aloud());
+    harness.get_by_label("Read aloud").click();
+    let said = voice.said.clone();
+    wait_for(&mut harness, move |_| said.borrow().len() == 2);
+    assert_eq!(*voice.said.borrow(), ["One.", "One."]);
+}

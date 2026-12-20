@@ -37,6 +37,14 @@ const BLOCKS: [&str; 22] = [
 ];
 /// Characters of context shown on each side of a match.
 const CONTEXT: usize = 40;
+/// Characters that end a sentence when white space or the end of the block follows them.
+const SENTENCE_ENDS: [char; 5] = ['.', '!', '?', '\u{2026}', '\u{203c}'];
+/// Characters that may follow a sentence's end and belong to it: closing quotes and brackets.
+const CLOSERS: [char; 8] = [
+    '"', '\'', ')', ']', '\u{201d}', '\u{2019}', '\u{bb}', '\u{300d}',
+];
+/// Most characters in a sentence; a longer run without an end is cut at a space.
+const LONGEST_SENTENCE: usize = 500;
 
 /// A match of a search in a book.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -57,6 +65,8 @@ pub(super) struct PageText {
     folded: Vec<char>,
     /// Where each text node's characters start in `chars`, and the node.
     starts: Vec<(usize, NodeId)>,
+    /// Where blocks start and end in `chars`, in order: a sentence never runs across one.
+    breaks: Vec<usize>,
 }
 
 impl PageText {
@@ -66,13 +76,14 @@ impl PageText {
             chars: Vec::new(),
             folded: Vec::new(),
             starts: Vec::new(),
+            breaks: Vec::new(),
         };
         // Depth first, in document order: children are pushed in reverse so the first is taken
         // first. `None` marks the end of a block, where a break reads as a space.
         let mut stack = vec![Some(document.root_element().id)];
         while let Some(entry) = stack.pop() {
             let Some(id) = entry else {
-                text.push_space();
+                text.push_break();
                 continue;
             };
             let Some(node) = document.get_node(id) else {
@@ -90,7 +101,7 @@ impl PageText {
                 continue;
             }
             if BLOCKS.contains(&name) {
-                text.push_space();
+                text.push_break();
                 stack.push(None);
             }
             stack.extend(node.children.iter().rev().map(|&child| Some(child)));
@@ -120,6 +131,91 @@ impl PageText {
             self.chars.push(' ');
             self.folded.push(' ');
         }
+    }
+
+    /// Add a space where a block starts or ends, and note the break.
+    fn push_break(&mut self) {
+        self.push_space();
+        if self.breaks.last() != Some(&self.chars.len()) {
+            self.breaks.push(self.chars.len());
+        }
+    }
+
+    /// The text's sentences, as ranges of `chars` with no space at either end, in order.
+    ///
+    /// A sentence ends at a full stop, question or exclamation mark or ellipsis followed by
+    /// white space (closing quotes and brackets after it belong to it), at the end of a block
+    /// (so a heading is a sentence of its own), or, past [`LONGEST_SENTENCE`] characters, at a
+    /// space.
+    pub(super) fn sentences(&self) -> Vec<std::ops::Range<usize>> {
+        let mut sentences = Vec::new();
+        let mut block_start = 0;
+        for block_end in self.breaks.iter().copied().chain([self.chars.len()]) {
+            self.split_block(block_start..block_end, &mut sentences);
+            block_start = block_end;
+        }
+        sentences
+    }
+
+    /// Add the sentences of the characters `block`, which no block break divides, to
+    /// `sentences`.
+    fn split_block(
+        &self,
+        block: std::ops::Range<usize>,
+        sentences: &mut Vec<std::ops::Range<usize>>,
+    ) {
+        let chars = &self.chars[..block.end];
+        let mut start = block.start;
+        let mut index = block.start;
+        // `push` adds the sentence from `start` to `end`, trimmed, if it holds anything.
+        let mut push = |from: usize, to: usize| {
+            let from = (from..to).find(|&at| chars[at] != ' ').unwrap_or(to);
+            let to = (from..to)
+                .rev()
+                .find(|&at| chars[at] != ' ')
+                .map_or(from, |at| at + 1);
+            if from < to {
+                sentences.push(from..to);
+            }
+        };
+        while index < chars.len() {
+            if SENTENCE_ENDS.contains(&chars[index]) {
+                let mut end = index + 1;
+                while end < chars.len() && (CLOSERS.contains(&chars[end]) || chars[end] == '.') {
+                    end += 1;
+                }
+                if end == chars.len() || chars[end] == ' ' {
+                    push(start, end);
+                    start = end;
+                }
+                index = end;
+            } else {
+                if chars[index] == ' ' && index - start >= LONGEST_SENTENCE {
+                    push(start, index);
+                    start = index;
+                }
+                index += 1;
+            }
+        }
+        push(start, chars.len());
+    }
+
+    /// The characters from `range`, as a string.
+    pub(super) fn text(&self, range: std::ops::Range<usize>) -> String {
+        self.chars[range].iter().collect()
+    }
+
+    /// The text node holding the character just before `index` (which is not white space),
+    /// and the byte offset just after that character in the node's text: where text ending at
+    /// `index` ends.
+    pub(super) fn point_after(
+        &self,
+        document: &BaseDocument,
+        index: usize,
+    ) -> Option<(NodeId, usize)> {
+        let last = index.checked_sub(1)?;
+        let (node, byte) = self.point_at(document, last)?;
+        Some((node, byte + self.chars[last].len_utf8()))
     }
 
     /// Where each match of `query` (already folded, see [`fold`]) starts, in order, not

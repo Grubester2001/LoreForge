@@ -10,11 +10,13 @@ use eframe::egui::{self, Color32, Key, Pos2, Rect, Response, RichText, Ui, pos2,
 use loreforge_core::library::calibre::{Highlight, HighlightColour, HighlightId, NewHighlight};
 use loreforge_formats::render::{Selection, TextRect, Window, compare_places};
 
-use super::worker::{Range, Request, Scroll};
+use super::worker::{Outline, Range, Request, Scroll};
 use super::{Layout, Reader, Side};
 
 /// How opaque highlights and the selection are drawn over the text, out of 255.
 const MARK_ALPHA: u8 = 96;
+/// The fill of the sentence being read aloud: a faint blue, unlike any highlight's colour.
+const SPOKEN: Color32 = Color32::from_rgba_premultiplied(30, 60, 110, 70);
 /// Most characters of a highlight's text listed in the panel.
 const LISTED_CHARS: usize = 300;
 
@@ -134,11 +136,12 @@ impl Reader {
             .highlights
             .iter()
             .map(|highlight| Range {
-                id: highlight.id,
+                id: Outline::Highlight(highlight.id),
                 section: highlight.section,
                 start: highlight.start.clone(),
                 end: highlight.end.clone(),
             })
+            .chain(self.spoken_range())
             .collect();
         // As for views, a failed send means the worker is gone and nothing more is drawn.
         let _ = self.requests.send(Request::Highlights(ranges));
@@ -230,13 +233,18 @@ impl Reader {
     fn highlight_at(&self, point: [f32; 2]) -> Option<usize> {
         let page = self.page.as_ref()?;
         let [x, y] = point;
-        let (id, _) = page.marks.iter().find(|(_, mark)| {
-            (mark.left..=mark.left + mark.width).contains(&x)
-                && (mark.top..=mark.top + mark.height).contains(&y)
+        let id = page.marks.iter().find_map(|(id, mark)| match id {
+            Outline::Highlight(id)
+                if (mark.left..=mark.left + mark.width).contains(&x)
+                    && (mark.top..=mark.top + mark.height).contains(&y) =>
+            {
+                Some(*id)
+            }
+            Outline::Highlight(_) | Outline::Spoken => None,
         })?;
         self.highlights
             .iter()
-            .position(|highlight| highlight.id == *id)
+            .position(|highlight| highlight.id == id)
     }
 
     /// Draw the highlights, and the text chosen, over the picture of the page area `rect`
@@ -246,12 +254,16 @@ impl Reader {
             return;
         };
         for (id, mark) in &page.marks {
-            let colour = self
-                .highlights
-                .iter()
-                .find(|highlight| highlight.id == *id)
-                .map_or_else(HighlightColour::default, |highlight| highlight.colour);
-            painter.rect_filled(on_screen(mark, rect, offset, scale), 0.0, fill(colour));
+            let colour = match id {
+                Outline::Highlight(id) => fill(
+                    self.highlights
+                        .iter()
+                        .find(|highlight| highlight.id == *id)
+                        .map_or_else(HighlightColour::default, |highlight| highlight.colour),
+                ),
+                Outline::Spoken => SPOKEN,
+            };
+            painter.rect_filled(on_screen(mark, rect, offset, scale), 0.0, colour);
         }
         if let Some(chosen) = self
             .chosen

@@ -39,11 +39,15 @@ chapter with a built-in HTML and CSS engine and draws PDF and comic pages to the
 
 Requires the Rust toolchain pinned in `rust-toolchain.toml` (installed automatically by `rustup`).
 
-On Debian or Ubuntu, install the windowing and font headers first:
+On Debian or Ubuntu, install the windowing, font and speech headers first (reading aloud uses
+Speech Dispatcher, whose bindings are generated with libclang):
 
 ```sh
-sudo apt-get install libxkbcommon-dev libwayland-dev libfontconfig1-dev
+sudo apt-get install libxkbcommon-dev libwayland-dev libfontconfig1-dev libspeechd-dev libclang-dev
 ```
+
+To hear books read aloud, the `speech-dispatcher` service must be installed too (most desktops
+have it). On Windows the system's own voices are used.
 
 Then:
 
@@ -64,7 +68,8 @@ cargo build --release -p loreforge-gui # optimized binary: target/release/lorefo
   ("Add bookmark" saves one where you are), "Highlights" the highlights and their notes, and
   "Find in book" (Ctrl+F) searches an EPUB. Drag over an EPUB's text to highlight it, add a
   note or copy it. "Appearance" changes an EPUB's font, line spacing, margins and page colours
-  (Sepia, Dark and more), kept for every book with the text size. A book opens where you
+  (Sepia, Dark and more), kept for every book with the text size. "Read aloud" reads an EPUB
+  with the system's voice from the top of the page, outlining each sentence as it is read. A book opens where you
   stopped reading, the toolbar shows how far through it
   you are, and the details panel shows that too. Bookmarks, highlights and reading progress are
   kept in LoreForge's own database, not in Calibre's.

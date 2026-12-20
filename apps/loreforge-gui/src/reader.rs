@@ -15,6 +15,7 @@
 mod highlights;
 mod progress;
 mod settings;
+mod speech;
 mod worker;
 
 use std::collections::VecDeque;
@@ -37,6 +38,7 @@ use self::highlights::{Chosen, Drag, Editing};
 use self::progress::{Progress, Purpose};
 pub use self::settings::ReaderSettings;
 use self::settings::TEXT_SCALES;
+use self::speech::{Speech, Voice};
 use self::worker::{Channels, Drawn, Layout, MAX_HITS, Mark, Reply, Request, Scroll, View};
 
 /// How far one line of the scroll wheel or an arrow key moves, in points.
@@ -113,6 +115,12 @@ pub struct Reader {
     scroll: Scroll,
     /// How the text is shown.
     settings: ReaderSettings,
+    /// The voice that reads aloud, once reading aloud has been asked for.
+    voice: Option<Box<dyn Voice>>,
+    /// The book being read aloud, while it is.
+    speech: Option<Speech>,
+    /// Why reading aloud stopped or could not start, if it did.
+    speech_error: Option<String>,
     /// The latest picture and what it shows.
     page: Option<Page>,
     /// The view last sent to the worker.
@@ -291,6 +299,9 @@ impl Reader {
             section,
             scroll,
             settings: settings.checked(),
+            voice: None,
+            speech: None,
+            speech_error: None,
             page: None,
             requested: None,
             error: None,
@@ -337,6 +348,7 @@ impl Reader {
             }
             self.receive(ui.ctx());
             self.keep_progress(ui.ctx());
+            self.keep_reading_aloud(ui.ctx());
             egui::Panel::top("reader_toolbar").show(ui, |ui| self.toolbar(ui));
             if let Some(side) = self.side {
                 egui::Panel::left("reader_side")
@@ -410,6 +422,22 @@ impl Reader {
                     self.set_text_scale(self.settings.text_scale * 1.1);
                 }
                 ui.menu_button("Appearance", |ui| self.settings.menu(ui));
+                ui.separator();
+                let label = if self.reading_aloud() {
+                    "Stop reading"
+                } else {
+                    "Read aloud"
+                };
+                if ui
+                    .add_enabled(self.can_read_aloud(), egui::Button::new(label))
+                    .on_hover_text("Read the book aloud from the top of the page")
+                    .clicked()
+                {
+                    self.toggle_reading_aloud();
+                }
+                if let Some(error) = &self.speech_error {
+                    ui.colored_label(Color32::DARK_RED, error);
+                }
             }
             ui.separator();
             if ui.button("Close").clicked() {
@@ -823,6 +851,7 @@ impl Reader {
                             marks,
                         });
                     }
+                    self.follow_spoken();
                 }
                 Ok(Reply::Found { query, hits }) => {
                     if let Some(search) =
@@ -844,6 +873,10 @@ impl Reader {
                     {
                         page.marks = marks;
                     }
+                    self.follow_spoken();
+                }
+                Ok(Reply::Sentences { section, sentences }) => {
+                    self.take_sentences(section, sentences);
                 }
                 Ok(Reply::Selected { section, selection }) => {
                     // A selection that arrives after the reader moved on is no longer wanted.
@@ -1039,6 +1072,7 @@ impl Reader {
 /// in its place) still saves where it was.
 impl Drop for Reader {
     fn drop(&mut self) {
+        self.stop_reading_aloud();
         let _ = self.finish();
     }
 }

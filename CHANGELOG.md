@@ -134,6 +134,15 @@ All notable changes to LoreForge are recorded here. The format follows
   styled title page takes about 26 ms. The `render` feature of `loreforge-formats`, on by
   default, includes the engine (about 18 MB of the release binary); without it such books have
   no cover, as before.
+- Reading aloud: "Read aloud" in the reader speaks an EPUB from the top of the page with the
+  system's voice (Windows' speech synthesis, or Speech Dispatcher on Linux), a sentence at a
+  time. The sentence being read is outlined and kept in view, and reading goes on into the next
+  chapter; "Stop reading" stops it. `LaidOutPage::sentences` splits a page's text into
+  `Sentence`s, each with the places where it starts and ends (at full stops, question and
+  exclamation marks, ellipses, the ends of paragraphs and headings, and at a space in a very
+  long run; hidden text is skipped), from a given place on: about 0.74 milliseconds for a
+  300-paragraph chapter.
+  Building on Linux now needs `libspeechd-dev` and `libclang-dev`.
 - Font, margin and colour controls in the reader: "Appearance" sets an EPUB's typeface (the
   book's own, serif, sans-serif or monospace; code keeps its fixed-width face), line spacing,
   margins at the sides, and page colours (the book's own, Light, Sepia, Dark, Dark Blue or
