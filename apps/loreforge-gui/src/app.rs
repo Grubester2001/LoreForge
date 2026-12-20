@@ -256,12 +256,20 @@ impl LoreForgeApp {
         let Some((_, book)) = self.book_list.selected_book(&loaded.books) else {
             return;
         };
-        let Some(path) = crate::reader::readable_format(book)
-            .and_then(|format| loaded.library.file_path(book, format))
+        let Some((format, path)) = crate::reader::readable_format(book)
+            .and_then(|format| Some((format, loaded.library.file_path(book, format)?)))
         else {
             return;
         };
-        match Reader::open(path, &book.title, ctx) {
+        // Without them the book can still be read, only not bookmarked.
+        let annotations = loaded
+            .library
+            .annotations(book.id, format)
+            .inspect_err(|error| {
+                tracing::warn!(error = %crate::library::describe(error), "bookmarks are unavailable");
+            })
+            .ok();
+        match Reader::open(path, &book.title, annotations, ctx) {
             Ok(reader) => self.reader = Some(reader),
             Err(error) => tracing::error!(%error, "could not start the reader"),
         }

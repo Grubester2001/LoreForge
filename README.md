@@ -60,8 +60,9 @@ cargo build --release -p loreforge-gui # optimized binary: target/release/lorefo
 - **Reading:** select a book with an EPUB, PDF, CBZ, CBR or CB7 and press `V` (or "Read" in the
   details panel). In the reader, scroll or use Page Down, Space and Page Up to move through the
   book, Left and Right for the previous and next chapter (or page), and Home and End for the
-  start and end of a chapter. "Contents" shows the table of contents, and "Find in book"
-  (Ctrl+F) searches an EPUB.
+  start and end of a chapter. "Contents" shows the table of contents, "Bookmarks" the bookmarks
+  ("Add bookmark" saves one where you are), and "Find in book" (Ctrl+F) searches an EPUB.
+  Bookmarks are kept in LoreForge's own database, not in Calibre's.
 - **Shortcuts:** `A` adds books, `E` edits the selected book, `V` reads it, Ctrl+F searches,
   Ctrl+G switches between the table and the cover grid, Ctrl+J shows the jobs panel and Ctrl+O
   opens a library.

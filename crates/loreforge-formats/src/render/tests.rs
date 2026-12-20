@@ -248,6 +248,90 @@ fn matches_are_found_at_the_element_holding_them() {
 }
 
 #[test]
+fn a_match_inside_a_paragraph_is_found_at_its_line() {
+    let page = r#"<body style="margin: 0"><p style="margin: 0; line-height: 20px">
+one<br/>two<br/>a <b>needle</b> here</p></body>"#;
+    let (laid_out, _) = lay_out(page, "p.html", WINDOW, &[]);
+    assert_eq!(laid_out.search_offset("needle", 0), Some(40));
+}
+
+/// A page of `lines` lines of text, 20 CSS pixels apart.
+fn lined_page(lines: usize) -> String {
+    let text: Vec<String> = (1..=lines).map(|line| format!("line {line}")).collect();
+    format!(
+        r#"<body style="margin: 0"><p style="margin: 0; line-height: 20px">{}</p></body>"#,
+        text.join("<br/>")
+    )
+}
+
+#[test]
+fn the_place_at_the_top_is_the_first_line_mostly_shown() {
+    let (laid_out, _) = lay_out(&lined_page(40), "p.html", WINDOW, &[]);
+
+    // The third line spans 40 to 60, so more than half of it is still shown at 45, and less
+    // than half at 51.
+    let place = laid_out.place_at(45).expect("text is shown");
+
+    assert_eq!(place.excerpt, "line 3");
+    assert_eq!(laid_out.place_offset(&place.path), Some(40));
+    assert_eq!(
+        laid_out.place_at(51).map(|place| place.excerpt).as_deref(),
+        Some("line 4")
+    );
+    assert_eq!(
+        laid_out.place_at(0).map(|place| place.excerpt).as_deref(),
+        Some("line 1")
+    );
+}
+
+#[test]
+fn a_place_is_found_again_after_laying_out_anew() {
+    let (mut laid_out, _) = lay_out(&lined_page(40), "p.html", WINDOW, &[]);
+    let place = laid_out.place_at(200).expect("text is shown");
+    assert_eq!(place.excerpt, "line 11");
+
+    laid_out.resize(Window {
+        scale: 2.0,
+        ..WINDOW
+    });
+
+    assert_eq!(laid_out.place_offset(&place.path), Some(400));
+}
+
+#[test]
+fn a_place_in_wrapped_text_follows_it_to_a_narrower_window() {
+    let words = "word ".repeat(300);
+    let page =
+        format!(r#"<body style="margin: 0"><p style="line-height: 20px">{words}</p></body>"#);
+    let (mut laid_out, _) = lay_out(&page, "p.html", WINDOW, &[]);
+    let place = laid_out.place_at(300).expect("text is shown");
+    let wide = laid_out.place_offset(&place.path).expect("found");
+
+    laid_out.resize(Window {
+        width: 200,
+        ..WINDOW
+    });
+    let narrow = laid_out.place_offset(&place.path).expect("found");
+
+    // Lines hold half as many words, so the same word is about twice as far down.
+    assert!(narrow > wide * 3 / 2, "{wide} then {narrow}");
+}
+
+#[test]
+fn pages_without_text_have_no_places() {
+    let page =
+        r#"<body style="margin: 0"><div style="height: 900px; background: red"></div></body>"#;
+    let (laid_out, _) = lay_out(page, "p.html", WINDOW, &[]);
+    assert_eq!(laid_out.place_at(0), None);
+    assert_eq!(
+        laid_out.place_offset("/4/2/1:0"),
+        Some(0),
+        "an element's box stands in"
+    );
+    assert_eq!(laid_out.place_offset("/4/8"), None, "no 4th element");
+}
+
+#[test]
 fn pages_are_read_by_their_extension() {
     assert_eq!(PageKind::of("a/b.XHTML"), PageKind::Xhtml);
     assert_eq!(PageKind::of("b.xml"), PageKind::Xhtml);

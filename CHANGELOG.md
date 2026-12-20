@@ -134,12 +134,25 @@ All notable changes to LoreForge are recorded here. The format follows
   styled title page takes about 26 ms. The `render` feature of `loreforge-formats`, on by
   default, includes the engine (about 18 MB of the release binary); without it such books have
   no cover, as before.
+- Bookmarks in the reader: "Bookmarks" shows them beside the page (where "Contents" shows the
+  table of contents), and "Add bookmark" saves one where the reader is, named after the first
+  line of text there (or the chapter, or the page of a PDF or comic). Choosing one goes back to
+  it; each can be renamed or removed. They are kept in LoreForge's own database (`loreforge.db`,
+  not Calibre's), for each format of each book. An EPUB place is kept as the in-document part of
+  an EPUB CFI (`/4/2/1:10`), so it is found again at any window or text size; a PDF or comic
+  place as how far down its page it is. `CalibreLibrary::annotations` opens a book file's
+  `Annotations`, which add, list, rename and remove bookmarks; `LaidOutPage::place_at` finds the
+  place at the top of a view and `LaidOutPage::place_offset` where a place is shown, through the
+  engine's map between the page's text and the text it lays out; `toc::Anchor::Text` holds a
+  place, and `Anchor::encode` and `Anchor::decode` write anchors as text. Finding a place in a
+  300-paragraph chapter takes about 22 microseconds, and finding it again about half a
+  microsecond.
 - Search in the reader: type in "Find in book" (Ctrl+F puts the cursor there) and press Enter
   or Find; the matches are listed beside the page, each with its context under the title of the
   part of the book it is in, and choosing one scrolls to it. Case is ignored, and white space
   matches any run of white space, across elements. `epub::Book::search` searches every page on
   all cores, parsing each but laying none out; `render::search_page` searches one page and
-  `LaidOutPage::search_offset` finds where a match is shown. A whole real book is searched in 5
+  `LaidOutPage::search_offset` finds the line a match is on. A whole real book is searched in 5
   to 22 ms. PDFs and comics cannot be searched yet. The reader's toolbar wraps onto a second row
   in a narrow window, and its keys do not turn pages while the search box has the cursor.
 - Table of contents in the reader: "Contents" shows the book's contents beside the page,

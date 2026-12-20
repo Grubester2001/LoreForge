@@ -15,6 +15,7 @@
 //!   (see [`layout`]).
 
 mod add;
+mod annotations;
 mod auto_add;
 mod backup;
 mod bulk;
@@ -43,6 +44,7 @@ use rusqlite::{Connection, OpenFlags};
 use thiserror::Error;
 
 pub use self::add::{AddOutcome, DuplicateReason, Duplicates};
+pub use self::annotations::{Annotations, Bookmark, BookmarkId};
 pub use self::auto_add::{AutoAddOptions, AutoAdded};
 use self::backup::BackupWriter;
 pub use self::backup::{BackupSummary, OPF_FILE};

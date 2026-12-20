@@ -30,8 +30,10 @@ use crate::{FormatError, html};
 /// between them; the URL's path is the entry's name.
 const SCHEME: &str = "book";
 
+mod position;
 mod search;
 
+pub use position::Place;
 pub use search::SearchHit;
 use search::{PageText, fold};
 
@@ -258,31 +260,33 @@ impl LaidOutPage {
         self.offset_of(self.document.get_fragment_target(fragment)?)
     }
 
-    /// The position, in device pixels from the top of the page, of the start of the element
-    /// holding match number `occurrence` (from 0) of `query`, as [`search_page`] finds them.
+    /// The position, in device pixels from the top of the page, of the top of the line holding
+    /// the start of match number `occurrence` (from 0) of `query`, as [`search_page`] finds them.
     #[must_use]
     pub fn search_offset(&self, query: &str, occurrence: usize) -> Option<u32> {
         let text = PageText::of(&self.document);
         let start = *text.matches(&fold(query)).get(occurrence)?;
-        let node = text.node_at(start)?;
-        // Text nodes have no box of their own: the element holding the text stands in.
-        self.offset_of(self.document.get_node(node)?.parent?)
+        let (node, offset) = text.point_at(&self.document, start)?;
+        self.point_offset(node, offset)
     }
 
     /// The position, in device pixels from the top of the page, of `node` (see
     /// [`Self::top_of`]).
     fn offset_of(&self, node: NodeId) -> Option<u32> {
-        let top = self.top_of(node)?;
         // The rectangle is relative to the current scroll position.
-        let scroll = self.document.viewport_scroll().y;
+        Some(self.to_device(self.top_of(node)? + self.document.viewport_scroll().y))
+    }
+
+    /// `top`, in CSS pixels from the top of the page, in device pixels.
+    fn to_device(&self, top: f64) -> u32 {
         // Offsets are small positive numbers of pixels.
         #[expect(
             clippy::cast_possible_truncation,
             clippy::cast_sign_loss,
             reason = "see above"
         )]
-        let offset = ((top + scroll) * f64::from(self.window.scale)).max(0.0) as u32;
-        Some(offset)
+        let offset = (top * f64::from(self.window.scale)).max(0.0) as u32;
+        offset
     }
 
     /// The top of `node` in CSS pixels relative to the window, or of the box that stands in for

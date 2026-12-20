@@ -141,13 +141,28 @@ impl PageText {
         found
     }
 
-    /// The text node holding the character at `index`.
-    pub(super) fn node_at(&self, index: usize) -> Option<NodeId> {
+    /// The text node holding the character at `index`, which is not white space, and the byte
+    /// offset of that character in the node's text.
+    pub(super) fn point_at(
+        &self,
+        document: &BaseDocument,
+        index: usize,
+    ) -> Option<(NodeId, usize)> {
         // The last node starting at or before `index`.
         let position = self.starts.partition_point(|&(start, _)| start <= index);
-        position
-            .checked_sub(1)
-            .map(|position| self.starts[position].1)
+        let (start, node) = self.starts[position.checked_sub(1)?];
+        // Collapsing only changes white space, so the character is the node's text's character
+        // with as many other characters before it.
+        let before = self.chars[start..index]
+            .iter()
+            .filter(|character| **character != ' ')
+            .count();
+        let content = &document.get_node(node)?.text_data()?.content;
+        content
+            .char_indices()
+            .filter(|(_, character)| !character.is_whitespace())
+            .nth(before)
+            .map(|(byte, _)| (node, byte))
     }
 
     /// The match of `length` characters at `start`, with [`CONTEXT`] characters either side.
@@ -250,20 +265,22 @@ mod tests {
     #[test]
     fn a_match_is_found_in_its_text_node() {
         let document = HtmlDocument::from_html(
-            "<p>first</p><p>second <em>target</em></p>",
+            "<p>first</p><p>second <em>a \n  target</em></p>",
             DocumentConfig::default(),
         )
         .into_inner();
         let text = PageText::of(&document);
 
         let start = text.matches(&fold("target"))[0];
-        let node = text.node_at(start).expect("a node");
+        let (node, offset) = text.point_at(&document, start).expect("a node");
 
         let content = document
             .get_node(node)
             .and_then(|node| node.text_data())
             .map(|data| data.content.as_str());
-        assert_eq!(content, Some("target"));
-        assert!(text.node_at(0).is_some());
+        // The collapsed white space before the match still counts in the node's own text.
+        assert_eq!(content, Some("a \n  target"));
+        assert_eq!(offset, 5);
+        assert!(text.point_at(&document, 0).is_some());
     }
 }

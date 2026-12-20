@@ -25,6 +25,7 @@ render = [
     "dep:blitz-paint",
     "dep:blitz-traits",
     "dep:fontique",
+    "dep:parley_web",
 ]
 
 [dependencies]
@@ -62,6 +63,9 @@ jiff = "1"
 loreforge-core = { version = "0.1.0", path = "../loreforge-core" }
 md-5 = "0.11.0"
 memchr = "2.8.4"
+# Blitz's map between the text of a page's nodes and the text it lays out, for places in a book
+# that survive laying it out again (bookmarks). Blitz depends on this version itself.
+parley_web = { version = "0.2", default-features = false, optional = true }
 # HTML entities appear in MOBI titles.
 quick-xml = { version = "0.42", features = ["escape-html"] }
 # Thumbnails are made on every core.

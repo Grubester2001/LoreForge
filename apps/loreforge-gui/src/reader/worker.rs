@@ -26,9 +26,12 @@ pub enum Scroll {
     Fragment(String),
     /// This far down, from 0 at the top to 1 at the bottom.
     Fraction(f32),
-    /// Where the element holding match number `occurrence` (from 0) of `query` starts; the top
-    /// if there is no such match.
+    /// The line holding the start of match number `occurrence` (from 0) of `query`; the top if
+    /// there is no such match.
     Match { query: String, occurrence: usize },
+    /// The line holding a place in the text (see [`Anchor::Text`]); the top if there is no such
+    /// place, or the section is a fixed page.
+    Place(String),
 }
 
 impl Scroll {
@@ -38,6 +41,7 @@ impl Scroll {
             Anchor::Top => Self::Offset(0),
             Anchor::Fragment(id) => Self::Fragment(id.clone()),
             Anchor::Fraction(fraction) => Self::Fraction(*fraction),
+            Anchor::Text(path) => Self::Place(path.clone()),
         }
     }
 
@@ -54,7 +58,7 @@ impl Scroll {
         let offset = match self {
             Self::Offset(offset) => *offset,
             Self::End => bottom,
-            Self::Fragment(_) | Self::Match { .. } => locate(self).unwrap_or(0),
+            Self::Fragment(_) | Self::Match { .. } | Self::Place(_) => locate(self).unwrap_or(0),
             Self::Fraction(fraction) => {
                 // A fraction of a section's height is a small non-negative number of pixels.
                 #[expect(
@@ -78,6 +82,9 @@ pub enum Request {
     Show(View),
     /// Find text in the book.
     Search(String),
+    /// Tell where the view drawn last of `section`, scrolled down `scroll` device pixels, is,
+    /// in a way that survives laying the book out again.
+    Locate { section: usize, scroll: u32 },
 }
 
 /// Most matches a search lists.
@@ -116,6 +123,13 @@ pub enum Reply {
     Drawn(Drawn),
     /// A search finished: the query, and its first [`MAX_HITS`] matches in reading order.
     Found { query: String, hits: Vec<SearchHit> },
+    /// Where a view asked about with [`Request::Locate`] is, with the start of the text there
+    /// (empty if none is shown).
+    Located {
+        section: usize,
+        anchor: Anchor,
+        excerpt: String,
+    },
     /// The book or a section could not be read.
     Failed(String),
 }
@@ -211,6 +225,26 @@ impl OpenBook {
         }
     }
 
+    /// Where `section` scrolled down `scroll` device pixels is, and the start of the text there:
+    /// the place in the text at the top if the section was the last drawn and shows text, else
+    /// how far down it is.
+    fn locate(&self, section: usize, scroll: u32) -> (Anchor, String) {
+        let height = match self {
+            Self::Flowing(_, Some((shown, page))) if *shown == section => {
+                if let Some(place) = page.place_at(scroll) {
+                    return (Anchor::Text(place.path), place.excerpt);
+                }
+                page.content_height()
+            }
+            Self::Fixed(_, Some((shown, page))) if *shown == section => page.height(),
+            Self::Flowing(..) | Self::Fixed(..) => return (Anchor::Top, String::new()),
+        };
+        // Heights and offsets are far below f32's exact range.
+        #[expect(clippy::cast_precision_loss, reason = "see above")]
+        let fraction = scroll as f32 / height.max(1) as f32;
+        (Anchor::Fraction(fraction), String::new())
+    }
+
     /// Draw `view`, reusing the section last drawn if it is the same one.
     fn draw(&mut self, view: &View) -> Result<Drawn, FormatError> {
         let window = view.window;
@@ -231,6 +265,7 @@ impl OpenBook {
                         Scroll::Match { query, occurrence } => {
                             page.search_offset(query, *occurrence)
                         }
+                        Scroll::Place(path) => page.place_offset(path),
                         Scroll::Offset(_) | Scroll::End | Scroll::Fraction(_) => None,
                     });
                 let picture = page.draw(scroll);
@@ -295,8 +330,8 @@ pub fn work(path: &Path, channels: &Channels) {
     }
     // `recv` waits for the next request; the window closing its end ends the loop.
     while let Ok(first) = channels.requests.recv() {
-        // Searches are answered in order; of the views asked for meanwhile, only the latest
-        // matters, so it alone is drawn.
+        // Searches and questions are answered in order; of the views asked for meanwhile, only
+        // the latest matters, so it alone is drawn.
         let mut view = None;
         for request in std::iter::once(first).chain(channels.requests.try_iter()) {
             match request {
@@ -307,6 +342,16 @@ pub fn work(path: &Path, channels: &Channels) {
                         |hits| Reply::Found { query, hits },
                     );
                     if !channels.send(reply) {
+                        return;
+                    }
+                }
+                Request::Locate { section, scroll } => {
+                    let (anchor, excerpt) = book.locate(section, scroll);
+                    if !channels.send(Reply::Located {
+                        section,
+                        anchor,
+                        excerpt,
+                    }) {
                         return;
                     }
                 }

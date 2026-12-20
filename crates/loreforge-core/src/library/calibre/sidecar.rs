@@ -38,12 +38,24 @@ const MIGRATIONS: &[&str] = &[
          hash        BLOB    NOT NULL,
          PRIMARY KEY (book, format)
      ) WITHOUT ROWID;",
+    // 2: the reader's bookmarks, for each format of a book: a section (a chapter of an EPUB, a
+    // page of a PDF) and a place in it, as the reader's anchors write it.
+    "CREATE TABLE bookmarks (
+         id      INTEGER PRIMARY KEY,
+         book    INTEGER NOT NULL,
+         format  TEXT    NOT NULL COLLATE NOCASE,
+         section INTEGER NOT NULL,
+         anchor  TEXT    NOT NULL,
+         title   TEXT    NOT NULL
+     );
+     CREATE INDEX bookmarks_by_book ON bookmarks(book, format);",
 ];
 
 /// The open sidecar database.
 #[derive(Debug)]
 pub(crate) struct Sidecar {
-    conn: Connection,
+    /// The connection; other modules of the library keep their own tables' queries.
+    pub(super) conn: Connection,
 }
 
 impl Sidecar {
@@ -167,17 +179,22 @@ impl CalibreLibrary {
     /// The sidecar database, opened on first use. Without a place to keep it (see
     /// [`Self::sidecar_path`]) an in-memory one is used, so caching still works for the session.
     pub(super) fn sidecar(&mut self) -> Result<&Sidecar, LibraryError> {
-        let sidecar = if let Some(open) = self.sidecar.take() {
-            open
-        } else {
-            let path = self.sidecar_path()?;
-            if let Some(folder) = path.as_deref().and_then(Path::parent) {
-                std::fs::create_dir_all(folder)?;
-            }
-            Sidecar::open(path.as_deref())?
+        let sidecar = match self.sidecar.take() {
+            Some(open) => open,
+            None => self.open_sidecar()?,
         };
         // `Option::insert` stores the value and returns a reference to it.
         Ok(self.sidecar.insert(sidecar))
+    }
+
+    /// A new connection to the sidecar database, creating its folder and the file if needed;
+    /// an in-memory one when there is nowhere to keep it (see [`Self::sidecar_path`]).
+    pub(super) fn open_sidecar(&self) -> Result<Sidecar, LibraryError> {
+        let path = self.sidecar_path()?;
+        if let Some(folder) = path.as_deref().and_then(Path::parent) {
+            std::fs::create_dir_all(folder)?;
+        }
+        Sidecar::open(path.as_deref())
     }
 }
 

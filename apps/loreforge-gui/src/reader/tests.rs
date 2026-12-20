@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::vec2;
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use zip::write::SimpleFileOptions;
 
 use super::*;
@@ -89,15 +89,20 @@ fn harness(chapters: &[&str], theme: Theme) -> (tempfile::TempDir, Harness<'stat
     let folder = tempfile::tempdir().expect("a temporary folder");
     let path = folder.path().join("book.epub");
     write_epub(&path, chapters);
-    (folder, harness_for(path, theme))
+    (folder, harness_for(path, theme, None))
 }
 
-/// A harness showing a reader for the book at `path`, in `theme`, 800 by 900 points.
-fn harness_for(path: PathBuf, theme: Theme) -> Harness<'static, Reader> {
+/// A harness showing a reader for the book at `path`, in `theme`, 800 by 900 points, keeping
+/// bookmarks in `annotations`.
+fn harness_for(
+    path: PathBuf,
+    theme: Theme,
+    annotations: Option<Annotations>,
+) -> Harness<'static, Reader> {
     // The harness makes its own context, so the worker wakes this one instead; `settle` draws
     // frames until the page arrives, so nothing waits on the wake-up.
     let ctx = egui::Context::default();
-    let reader = Reader::open(path, "A Book", &ctx).expect("start the reader");
+    let reader = Reader::open(path, "A Book", annotations, &ctx).expect("start the reader");
     Harness::builder()
         .with_size(vec2(800.0, 900.0))
         .build_ui_state(
@@ -144,7 +149,8 @@ fn settle(harness: &mut Harness<'_, Reader>) {
                             Scroll::End
                             | Scroll::Fragment(_)
                             | Scroll::Fraction(_)
-                            | Scroll::Match { .. } => false,
+                            | Scroll::Match { .. }
+                            | Scroll::Place(_) => false,
                         }
                 })
             });
@@ -324,7 +330,8 @@ fn larger_text_lays_the_chapter_out_taller() {
 fn a_book_that_cannot_be_opened_says_why() {
     let folder = tempfile::tempdir().expect("a temporary folder");
     let ctx = egui::Context::default();
-    let reader = Reader::open(folder.path().join("missing.epub"), "Missing", &ctx).expect("start");
+    let reader =
+        Reader::open(folder.path().join("missing.epub"), "Missing", None, &ctx).expect("start");
     let mut harness = Harness::builder()
         .with_size(vec2(600.0, 400.0))
         .build_ui_state(|ui, reader: &mut Reader| reader.show(ui.ctx()), reader);
@@ -360,7 +367,7 @@ fn comic_pages_are_drawn_to_the_windows_width_and_turned() {
     let path = folder.path().join("issue.cbz");
     // A tall page, then a wide one.
     write_cbz(&path, &[(100, 300), (200, 50)]);
-    let mut harness = harness_for(path, Theme::Dark);
+    let mut harness = harness_for(path, Theme::Dark, None);
     settle(&mut harness);
 
     assert_eq!(harness.state().sections, Some((2, Layout::Fixed)));
@@ -390,6 +397,185 @@ fn comic_pages_are_drawn_to_the_windows_width_and_turned() {
         picture_height(&harness),
         shown.height,
         "a short page is drawn only as tall as it is"
+    );
+}
+
+/// A library with an identity, so its LoreForge data is kept in a file, and that data's folder.
+struct Store {
+    /// The library's folder.
+    library: tempfile::TempDir,
+    /// The folder of LoreForge's data for it.
+    data: tempfile::TempDir,
+}
+
+impl Store {
+    /// A new library and data folder.
+    fn new() -> Self {
+        let library = crate::library::tests::library_with(&[]);
+        rusqlite::Connection::open(library.path().join("metadata.db"))
+            .and_then(|database| {
+                database.execute(
+                    "INSERT INTO library_id(uuid) VALUES ('0e5c2b7e-7d0c-4bb0-9a3b-5d1f3a2c4e6f')",
+                    [],
+                )
+            })
+            .expect("give the library an identity");
+        let data = tempfile::tempdir().expect("a temporary folder");
+        Self { library, data }
+    }
+
+    /// The EPUB bookmarks of the library's book 1.
+    fn annotations(&self) -> Annotations {
+        loreforge_core::library::calibre::CalibreLibrary::open(
+            self.library.path(),
+            loreforge_core::library::calibre::OpenMode::ReadWrite,
+        )
+        .expect("open the library")
+        .with_data_dir(self.data.path())
+        .annotations(loreforge_core::library::ids::BookId::new(1), "EPUB")
+        .expect("open the bookmarks")
+    }
+}
+
+/// A chapter of `lines` lines of text 20 CSS pixels apart, "line 1" to "line `lines`".
+fn lined_chapter(lines: usize) -> String {
+    let text: Vec<String> = (1..=lines).map(|line| format!("line {line}")).collect();
+    format!(
+        r#"<p style="margin:0; line-height:20px">{}</p>"#,
+        text.join("<br/>")
+    )
+}
+
+/// Step `harness` until `done` holds of its reader, failing after a few seconds.
+fn wait_for(harness: &mut Harness<'_, Reader>, done: impl Fn(&Reader) -> bool) {
+    let start = Instant::now();
+    while !done(harness.state()) {
+        assert!(
+            start.elapsed() < Duration::from_secs(20),
+            "the reader never got there"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+        harness.step();
+    }
+    harness.step();
+}
+
+#[test]
+fn a_bookmark_is_saved_where_the_reader_is_and_leads_back() {
+    let folder = tempfile::tempdir().expect("a temporary folder");
+    let path = folder.path().join("book.epub");
+    write_epub(&path, &[&lined_chapter(200), SHORT]);
+    let store = Store::new();
+    let mut harness = harness_for(path.clone(), Theme::Dark, Some(store.annotations()));
+    settle(&mut harness);
+    press(&mut harness, Key::PageDown);
+    let (_, scroll) = drawn(&harness);
+
+    harness.get_by_label("Bookmarks").click();
+    harness.step();
+    harness.get_by_label("Add bookmark").click();
+    wait_for(&mut harness, |reader| !reader.bookmarks.is_empty());
+
+    let bookmark = harness.state().bookmarks[0].clone();
+    // The first line at least half shown names the bookmark, and it is found again.
+    let line = (scroll + 10) / 20 + 1;
+    assert_eq!(bookmark.title, format!("line {line}"));
+    press(&mut harness, Key::ArrowRight);
+    assert_eq!(drawn(&harness).0, 1);
+    harness.get_by_label(&bookmark.title).click();
+    settle(&mut harness);
+    assert_eq!(drawn(&harness), (0, (line - 1) * 20), "the top of its line");
+
+    drop(harness);
+    let mut reopened = harness_for(path, Theme::Dark, Some(store.annotations()));
+    settle(&mut reopened);
+    assert_eq!(
+        reopened.state().bookmarks,
+        [bookmark],
+        "kept between sessions"
+    );
+}
+
+#[test]
+fn a_bookmark_on_a_comic_page_keeps_how_far_down_it_is() {
+    let folder = tempfile::tempdir().expect("a temporary folder");
+    let path = folder.path().join("issue.cbz");
+    write_cbz(&path, &[(100, 400), (100, 400)]);
+    let store = Store::new();
+    let mut harness = harness_for(path, Theme::Dark, Some(store.annotations()));
+    settle(&mut harness);
+    press(&mut harness, Key::PageDown);
+    let (_, scroll) = drawn(&harness);
+    assert!(scroll > 0, "the page moved down");
+
+    harness.get_by_label("Bookmarks").click();
+    harness.step();
+    harness.get_by_label("Add bookmark").click();
+    wait_for(&mut harness, |reader| !reader.bookmarks.is_empty());
+    let bookmark = harness.state().bookmarks[0].clone();
+    assert_eq!(bookmark.title, "Page 1");
+    assert!(bookmark.anchor.starts_with('@'), "{}", bookmark.anchor);
+
+    press(&mut harness, Key::ArrowRight);
+    harness.get_by_label("Page 1").click();
+    settle(&mut harness);
+    let (page, back) = drawn(&harness);
+    assert_eq!(page, 0);
+    assert!(back.abs_diff(scroll) <= 1, "{back} near {scroll}");
+}
+
+#[test]
+fn bookmarks_are_renamed_and_removed() {
+    let folder = tempfile::tempdir().expect("a temporary folder");
+    let path = folder.path().join("book.epub");
+    write_epub(&path, &[SHORT]);
+    let store = Store::new();
+    let annotations = store.annotations();
+    annotations
+        .add_bookmark(0, "", "Old name")
+        .expect("save a bookmark");
+    let mut harness = harness_for(path, Theme::Dark, Some(annotations));
+    settle(&mut harness);
+    harness.get_by_label("Bookmarks").click();
+    harness.step();
+
+    harness.get_by_label("Rename").click();
+    // The click is handled in one frame and the field shown in the next.
+    harness.step();
+    harness.step();
+    if let Some(renaming) = &mut harness.state_mut().renaming {
+        "New name".clone_into(&mut renaming.name);
+    }
+    harness.get_by_label("Save").click();
+    harness.step();
+    harness.step();
+    let titles = |store: &Store| -> Vec<String> {
+        let bookmarks = store.annotations().bookmarks().expect("read the bookmarks");
+        bookmarks
+            .into_iter()
+            .map(|bookmark| bookmark.title)
+            .collect()
+    };
+    assert_eq!(titles(&store), ["New name"]);
+    harness.get_by_label("New name");
+
+    harness.get_by_label("Remove").click();
+    harness.step();
+    harness.step();
+    assert_eq!(titles(&store), Vec::<String>::new());
+    harness.get_by_label("No bookmarks yet.");
+}
+
+#[test]
+fn without_somewhere_to_keep_them_bookmarks_are_unavailable() {
+    let (_folder, mut harness) = harness(&[SHORT], Theme::Dark);
+    settle(&mut harness);
+
+    assert!(
+        harness
+            .get_by_label("Bookmarks")
+            .accesskit_node()
+            .is_disabled()
     );
 }
 

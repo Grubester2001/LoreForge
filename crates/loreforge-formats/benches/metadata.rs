@@ -711,7 +711,8 @@ fn import_benchmarks(criterion: &mut Criterion) {
     });
 }
 
-/// Laying out, resizing and drawing a long chapter, as the reader does.
+/// Laying out, resizing and drawing a long chapter, and finding places in it, as the reader
+/// does.
 #[cfg(feature = "render")]
 fn reader_benchmarks(criterion: &mut Criterion) {
     use loreforge_formats::render::Window;
@@ -751,6 +752,13 @@ fn reader_benchmarks(criterion: &mut Criterion) {
     let middle = page.content_height() / 2;
     criterion.bench_function("epub_draw_chapter_view", |bench| {
         bench.iter(|| page.draw(black_box(middle)));
+    });
+    criterion.bench_function("epub_find_place", |bench| {
+        bench.iter(|| page.place_at(black_box(middle)).expect("text is shown"));
+    });
+    let place = page.place_at(middle).expect("text is shown");
+    criterion.bench_function("epub_find_place_again", |bench| {
+        bench.iter(|| page.place_offset(black_box(&place.path)).expect("found"));
     });
 }
 

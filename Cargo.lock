@@ -3312,6 +3312,7 @@ dependencies = [
  "loreforge-core",
  "md-5",
  "memchr",
+ "parley_web",
  "quick-xml 0.42.0",
  "rayon",
  "regex",

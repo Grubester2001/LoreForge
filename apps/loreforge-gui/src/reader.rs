@@ -7,6 +7,9 @@
 //! wants to see (a section, a scroll position, the window's size) and shows the latest picture it
 //! sends back, shifted to the wanted position until the next one arrives, so scrolling stays
 //! smooth.
+//!
+//! Bookmarks are kept in LoreForge's own database (see [`Annotations`]) as places in the text
+//! that survive laying the book out again, so they stay put at any window or text size.
 
 mod worker;
 
@@ -18,9 +21,10 @@ use eframe::egui::{
     self, Color32, ColorImage, Key, Rect, Sense, TextureHandle, TextureOptions, Ui,
     ViewportBuilder, ViewportId, pos2,
 };
+use loreforge_core::library::calibre::{Annotations, Bookmark, BookmarkId, LibraryError};
 use loreforge_core::library::model::Book;
 use loreforge_formats::render::{SearchHit, Window};
-use loreforge_formats::toc::TocEntry;
+use loreforge_formats::toc::{Anchor, TocEntry};
 
 use self::worker::{Channels, Drawn, Layout, MAX_HITS, Reply, Request, Scroll, View};
 
@@ -68,8 +72,18 @@ pub struct Reader {
     sections: Option<(usize, Layout)>,
     /// The book's table of contents, once it is open.
     contents: Vec<TocEntry>,
-    /// Whether the table of contents is shown beside the page.
-    show_contents: bool,
+    /// What is shown beside the page, if anything.
+    side: Option<Side>,
+    /// Where the book's bookmarks are kept, if they can be.
+    annotations: Option<Annotations>,
+    /// The book's bookmarks, in the order they were made.
+    bookmarks: Vec<Bookmark>,
+    /// The bookmark being renamed, if one is.
+    renaming: Option<Renaming>,
+    /// Whether a bookmark is to be made where the worker says the reader is.
+    adding_bookmark: bool,
+    /// Why the last change to the bookmarks failed, if it did.
+    bookmark_error: Option<String>,
     /// The text in the search box.
     search_query: String,
     /// The last search, while its results are shown.
@@ -88,6 +102,43 @@ pub struct Reader {
     error: Option<String>,
     /// Whether the window is still open.
     open: bool,
+}
+
+/// What can be shown beside the page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Side {
+    /// The table of contents.
+    Contents,
+    /// The bookmarks.
+    Bookmarks,
+}
+
+/// A bookmark being renamed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Renaming {
+    /// The bookmark.
+    id: BookmarkId,
+    /// Its new name so far.
+    name: String,
+    /// Whether its field has been given the cursor yet.
+    focused: bool,
+}
+
+/// What the reader asked for in the bookmarks panel this frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BookmarkAction {
+    /// Make a bookmark where the reader is.
+    Add,
+    /// Go to the bookmark at this index.
+    Go(usize),
+    /// Start renaming the bookmark at this index.
+    Rename(usize),
+    /// Save the new name of the bookmark being renamed.
+    SaveName,
+    /// Stop renaming without saving.
+    CancelRename,
+    /// Remove the bookmark at this index.
+    Remove(usize),
 }
 
 /// A search and its results.
@@ -139,12 +190,18 @@ impl Reader {
     ///
     /// * `path` - The book file: an EPUB, PDF, CBZ, CBR or CB7, told by its extension.
     /// * `title` - The book's title, shown in the window's title bar.
+    /// * `annotations` - Where the file's bookmarks are kept, or `None` if they cannot be.
     /// * `ctx` - The application's egui context, redrawn whenever a page is ready.
     ///
     /// # Errors
     ///
     /// Returns an error if the worker thread cannot be started.
-    pub fn open(path: PathBuf, title: &str, ctx: &egui::Context) -> std::io::Result<Self> {
+    pub fn open(
+        path: PathBuf,
+        title: &str,
+        annotations: Option<Annotations>,
+        ctx: &egui::Context,
+    ) -> std::io::Result<Self> {
         let (requests, worker_requests) = channel();
         let (worker_replies, replies) = channel();
         let channels = Channels {
@@ -156,6 +213,17 @@ impl Reader {
         thread::Builder::new()
             .name("reader".to_owned())
             .spawn(move || worker::work(&path, &channels))?;
+        let (bookmarks, bookmark_error) = match annotations.as_ref().map(Annotations::bookmarks) {
+            Some(Ok(bookmarks)) => (bookmarks, None),
+            Some(Err(error)) => (
+                Vec::new(),
+                Some(format!(
+                    "Could not read the bookmarks: {}",
+                    crate::library::describe(&error)
+                )),
+            ),
+            None => (Vec::new(), None),
+        };
         Ok(Self {
             title: title.to_owned(),
             viewport: ViewportId::from_hash_of(("reader", title)),
@@ -163,7 +231,12 @@ impl Reader {
             replies,
             sections: None,
             contents: Vec::new(),
-            show_contents: false,
+            side: None,
+            annotations,
+            bookmarks,
+            renaming: None,
+            adding_bookmark: false,
+            bookmark_error,
             search_query: String::new(),
             search: None,
             section: 0,
@@ -207,11 +280,14 @@ impl Reader {
             }
             self.receive(ui.ctx());
             egui::Panel::top("reader_toolbar").show(ui, |ui| self.toolbar(ui));
-            if self.show_contents {
-                egui::Panel::left("reader_contents")
+            if let Some(side) = self.side {
+                egui::Panel::left("reader_side")
                     .resizable(true)
                     .default_size(240.0)
-                    .show(ui, |ui| self.contents_panel(ui));
+                    .show(ui, |ui| match side {
+                        Side::Contents => self.contents_panel(ui),
+                        Side::Bookmarks => self.bookmarks_panel(ui),
+                    });
             }
             if self.search.is_some() {
                 egui::Panel::right("reader_search")
@@ -234,13 +310,8 @@ impl Reader {
     fn toolbar(&mut self, ui: &mut Ui) {
         // Wrapped, so a narrow window shows every control on a second row.
         ui.horizontal_wrapped(|ui| {
-            let contents = egui::Button::selectable(self.show_contents, "Contents");
-            if ui
-                .add_enabled(!self.contents.is_empty(), contents)
-                .clicked()
-            {
-                self.show_contents = !self.show_contents;
-            }
+            self.side_button(ui, Side::Contents, !self.contents.is_empty());
+            self.side_button(ui, Side::Bookmarks, self.annotations.is_some());
             let (sections, layout) = self.sections.unwrap_or((0, Layout::Flowing));
             let noun = match layout {
                 Layout::Flowing => "chapter",
@@ -278,6 +349,21 @@ impl Reader {
                 self.open = false;
             }
         });
+    }
+
+    /// The toolbar button that shows or hides `side` beside the page, usable when `enabled`.
+    fn side_button(&mut self, ui: &mut Ui, side: Side, enabled: bool) {
+        let label = match side {
+            Side::Contents => "Contents",
+            Side::Bookmarks => "Bookmarks",
+        };
+        let shown = self.side == Some(side);
+        if ui
+            .add_enabled(enabled, egui::Button::selectable(shown, label))
+            .clicked()
+        {
+            self.side = if shown { None } else { Some(side) };
+        }
     }
 
     /// The search box and its button; Enter or the button searches, Ctrl+F puts the cursor in
@@ -366,14 +452,20 @@ impl Reader {
     }
 
     /// The title of the part of the book `section` is in: the last table of contents entry
-    /// starting at or before it, else its number.
+    /// starting at or before it, else its number ("Chapter 3", or "Page 3" of a fixed book).
     fn section_title(&self, section: usize) -> String {
         self.contents
             .iter()
             .rev()
             .find(|entry| entry.location.section <= section && !entry.title.is_empty())
             .map_or_else(
-                || format!("Chapter {}", section + 1),
+                || {
+                    let noun = match self.layout() {
+                        Some(Layout::Fixed) => "Page",
+                        Some(Layout::Flowing) | None => "Chapter",
+                    };
+                    format!("{noun} {}", section + 1)
+                },
                 |entry| entry.title.clone(),
             )
     }
@@ -408,6 +500,172 @@ impl Reader {
         if let Some(entry) = chosen.and_then(|index| self.contents.get(index)) {
             let location = entry.location.clone();
             self.go_to_section(location.section, Scroll::to(&location.anchor));
+        }
+    }
+
+    /// The bookmarks: a button to make one where the reader is, then each under the title of
+    /// the part of the book it is in, leading there, with buttons to rename or remove it.
+    fn bookmarks_panel(&mut self, ui: &mut Ui) {
+        let mut action = None;
+        let here = self
+            .shown()
+            .is_some_and(|shown| shown.section == self.section);
+        if ui
+            .add_enabled(
+                here && !self.adding_bookmark,
+                egui::Button::new("Add bookmark"),
+            )
+            .clicked()
+        {
+            action = Some(BookmarkAction::Add);
+        }
+        if let Some(error) = &self.bookmark_error {
+            ui.colored_label(ui.visuals().error_fg_color, error);
+        }
+        ui.separator();
+        if self.bookmarks.is_empty() {
+            ui.weak("No bookmarks yet.");
+        }
+        egui::ScrollArea::vertical()
+            .auto_shrink(false)
+            .show(ui, |ui| {
+                for (index, bookmark) in self.bookmarks.iter().enumerate() {
+                    // The part of the book it is in, unless the bookmark is named after it.
+                    let part = self.section_title(bookmark.section);
+                    if part != bookmark.title {
+                        ui.label(egui::RichText::new(part).weak());
+                    }
+                    match &mut self.renaming {
+                        Some(renaming) if renaming.id == bookmark.id => {
+                            action = rename_field(ui, renaming).or(action);
+                        }
+                        _ => {
+                            let title = egui::Button::new(bookmark.title.as_str())
+                                .frame(false)
+                                .wrap_mode(egui::TextWrapMode::Wrap);
+                            if ui.add(title).clicked() {
+                                action = Some(BookmarkAction::Go(index));
+                            }
+                            ui.horizontal(|ui| {
+                                if ui.small_button("Rename").clicked() {
+                                    action = Some(BookmarkAction::Rename(index));
+                                }
+                                if ui.small_button("Remove").clicked() {
+                                    action = Some(BookmarkAction::Remove(index));
+                                }
+                            });
+                        }
+                    }
+                    ui.add_space(4.0);
+                }
+            });
+        if let Some(action) = action {
+            self.act_on_bookmark(action);
+        }
+    }
+
+    /// Carry out what the reader asked for in the bookmarks panel.
+    fn act_on_bookmark(&mut self, action: BookmarkAction) {
+        match action {
+            BookmarkAction::Add => {
+                let scroll = self
+                    .shown()
+                    .filter(|shown| shown.section == self.section)
+                    .map_or(0, |shown| shown.scroll);
+                let section = self.section;
+                // As for views, a failed send means the worker is gone and nothing more happens.
+                if self
+                    .requests
+                    .send(Request::Locate { section, scroll })
+                    .is_ok()
+                {
+                    self.adding_bookmark = true;
+                }
+            }
+            BookmarkAction::Go(index) => {
+                if let Some(bookmark) = self.bookmarks.get(index) {
+                    let scroll = Scroll::to(&Anchor::decode(&bookmark.anchor));
+                    self.go_to_section(bookmark.section, scroll);
+                }
+            }
+            BookmarkAction::Rename(index) => {
+                self.renaming = self.bookmarks.get(index).map(|bookmark| Renaming {
+                    id: bookmark.id,
+                    name: bookmark.title.clone(),
+                    focused: false,
+                });
+            }
+            BookmarkAction::SaveName => {
+                let Some(Renaming { id, name, .. }) = self.renaming.take() else {
+                    return;
+                };
+                let name = name.trim();
+                if name.is_empty() {
+                    return;
+                }
+                if self
+                    .store(|annotations| annotations.rename_bookmark(id, name))
+                    .is_some()
+                    && let Some(bookmark) =
+                        self.bookmarks.iter_mut().find(|bookmark| bookmark.id == id)
+                {
+                    name.clone_into(&mut bookmark.title);
+                }
+            }
+            BookmarkAction::CancelRename => self.renaming = None,
+            BookmarkAction::Remove(index) => {
+                let Some(id) = self.bookmarks.get(index).map(|bookmark| bookmark.id) else {
+                    return;
+                };
+                if self
+                    .store(|annotations| annotations.remove_bookmark(id))
+                    .is_some()
+                {
+                    self.bookmarks.retain(|bookmark| bookmark.id != id);
+                }
+            }
+        }
+    }
+
+    /// Make a bookmark at `anchor` in `section`, named by `excerpt`, the text there, or else by
+    /// the section.
+    fn add_bookmark(&mut self, section: usize, anchor: &Anchor, excerpt: &str) {
+        let title = if !excerpt.is_empty() {
+            excerpt.to_owned()
+        } else if self.layout() == Some(Layout::Fixed) {
+            format!("Page {}", section + 1)
+        } else {
+            self.section_title(section)
+        };
+        if let Some(bookmark) =
+            self.store(|annotations| annotations.add_bookmark(section, &anchor.encode(), &title))
+        {
+            self.bookmarks.push(bookmark);
+            self.side = Some(Side::Bookmarks);
+        }
+    }
+
+    /// Change the saved bookmarks with `change`, noting why if it fails.
+    ///
+    /// # Returns
+    ///
+    /// What `change` gave, or `None` if it failed or there is nowhere to keep bookmarks.
+    fn store<T>(
+        &mut self,
+        change: impl FnOnce(&Annotations) -> Result<T, LibraryError>,
+    ) -> Option<T> {
+        let result = change(self.annotations.as_ref()?);
+        match result {
+            Ok(value) => {
+                self.bookmark_error = None;
+                Some(value)
+            }
+            Err(error) => {
+                let message = crate::library::describe(&error);
+                tracing::warn!(%message, "could not save the bookmarks");
+                self.bookmark_error = Some(format!("Could not save the bookmarks: {message}"));
+                None
+            }
         }
     }
 
@@ -491,6 +749,15 @@ impl Reader {
                         search.hits = Some(hits);
                     }
                 }
+                Ok(Reply::Located {
+                    section,
+                    anchor,
+                    excerpt,
+                }) => {
+                    if std::mem::take(&mut self.adding_bookmark) {
+                        self.add_bookmark(section, &anchor, &excerpt);
+                    }
+                }
                 Ok(Reply::Failed(error)) => self.error = Some(error),
                 Err(TryRecvError::Empty | TryRecvError::Disconnected) => return,
             }
@@ -565,7 +832,9 @@ impl Reader {
             Scroll::Offset(offset) => offset.min(bottom),
             Scroll::End => bottom,
             // Not settled into an offset yet: move from where the picture shown was drawn.
-            Scroll::Fragment(_) | Scroll::Fraction(_) | Scroll::Match { .. } => shown.scroll,
+            Scroll::Fragment(_) | Scroll::Fraction(_) | Scroll::Match { .. } | Scroll::Place(_) => {
+                shown.scroll
+            }
         };
         let turns_page = delta.abs() >= page_step;
         if turns_page && delta > 0.0 && current >= bottom {
@@ -662,6 +931,31 @@ impl Reader {
             Color32::WHITE,
         );
     }
+}
+
+/// The field for renaming a bookmark; Enter or its button saves the name, Escape or its button
+/// stops renaming.
+fn rename_field(ui: &mut Ui, renaming: &mut Renaming) -> Option<BookmarkAction> {
+    let field = ui.add(egui::TextEdit::singleline(&mut renaming.name).desired_width(f32::INFINITY));
+    // The field takes the cursor when it appears, so the reader can type straight away.
+    if !std::mem::replace(&mut renaming.focused, true) {
+        field.request_focus();
+    }
+    let (enter, escape) = ui.input(|input| {
+        (
+            input.key_pressed(Key::Enter),
+            input.key_pressed(Key::Escape),
+        )
+    });
+    let mut action = None;
+    ui.horizontal(|ui| {
+        if ui.small_button("Save").clicked() || (field.lost_focus() && enter) {
+            action = Some(BookmarkAction::SaveName);
+        } else if ui.small_button("Cancel").clicked() || escape {
+            action = Some(BookmarkAction::CancelRename);
+        }
+    });
+    action
 }
 
 /// The worker's window for a page area of `rect` points: its size in device pixels, and a scale
