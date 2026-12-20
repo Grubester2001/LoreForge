@@ -711,8 +711,8 @@ fn import_benchmarks(criterion: &mut Criterion) {
     });
 }
 
-/// Laying out, resizing and drawing a long chapter, and finding places in it, as the reader
-/// does.
+/// Laying out, resizing and drawing a long chapter, finding places in it and choosing and
+/// outlining its text, as the reader does.
 #[cfg(feature = "render")]
 fn reader_benchmarks(criterion: &mut Criterion) {
     use loreforge_formats::render::Window;
@@ -759,6 +759,23 @@ fn reader_benchmarks(criterion: &mut Criterion) {
     let place = page.place_at(middle).expect("text is shown");
     criterion.bench_function("epub_find_place_again", |bench| {
         bench.iter(|| page.place_offset(black_box(&place.path)).expect("found"));
+    });
+    // Dragging over a few lines in the middle of the chapter, as a reader chooses text.
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "a chapter's height is far below f32's range"
+    )]
+    let from = [100.0, middle as f32];
+    let to = [800.0, from[1] + 120.0];
+    criterion.bench_function("epub_select_text", |bench| {
+        bench.iter(|| {
+            page.select(black_box(from), black_box(to))
+                .expect("text chosen")
+        });
+    });
+    let chosen = page.select(from, to).expect("text chosen");
+    criterion.bench_function("epub_outline_highlight", |bench| {
+        bench.iter(|| page.outline_range(black_box(&chosen.start), black_box(&chosen.end)));
     });
 }
 

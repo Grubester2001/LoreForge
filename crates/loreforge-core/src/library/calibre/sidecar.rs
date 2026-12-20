@@ -49,6 +49,20 @@ const MIGRATIONS: &[&str] = &[
          title   TEXT    NOT NULL
      );
      CREATE INDEX bookmarks_by_book ON bookmarks(book, format);",
+    // 3: the reader's highlights, for each format of a book: a range of a section's text
+    // between two places, the text itself, its colour and the reader's note on it.
+    "CREATE TABLE highlights (
+         id      INTEGER PRIMARY KEY,
+         book    INTEGER NOT NULL,
+         format  TEXT    NOT NULL COLLATE NOCASE,
+         section INTEGER NOT NULL,
+         start   TEXT    NOT NULL,
+         end     TEXT    NOT NULL,
+         text    TEXT    NOT NULL,
+         colour  TEXT    NOT NULL,
+         note    TEXT    NOT NULL DEFAULT ''
+     );
+     CREATE INDEX highlights_by_book ON highlights(book, format);",
 ];
 
 /// The open sidecar database.

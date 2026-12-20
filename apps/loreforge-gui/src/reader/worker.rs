@@ -6,12 +6,13 @@ use std::sync::mpsc::{Receiver, Sender};
 
 use eframe::egui;
 use image::RgbImage;
+use loreforge_core::library::calibre::HighlightId;
 use loreforge_formats::FormatError;
 use loreforge_formats::comic::Comic;
 use loreforge_formats::epub::Book;
 use loreforge_formats::paged::PagedBook;
 use loreforge_formats::pdf::Document;
-use loreforge_formats::render::{LaidOutPage, SearchHit, Window};
+use loreforge_formats::render::{LaidOutPage, SearchHit, Selection, TextRect, Window};
 use loreforge_formats::toc::{Anchor, TocEntry};
 
 /// Where in a section to show.
@@ -85,7 +86,33 @@ pub enum Request {
     /// Tell where the view drawn last of `section`, scrolled down `scroll` device pixels, is,
     /// in a way that survives laying the book out again.
     Locate { section: usize, scroll: u32 },
+    /// Choose the text of `section` dragged over from `from` to `to`, `[x, y]` in device pixels
+    /// from the section's top left.
+    Select {
+        section: usize,
+        from: [f32; 2],
+        to: [f32; 2],
+    },
+    /// Outline these highlights wherever their section is drawn, in place of those before.
+    Highlights(Vec<Range>),
 }
+
+/// A highlighted range of the book's text, as the worker outlines it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Range {
+    /// The highlight.
+    pub id: HighlightId,
+    /// Its section.
+    pub section: usize,
+    /// Where it starts, as a place in the text.
+    pub start: String,
+    /// Where it ends.
+    pub end: String,
+}
+
+/// The outline of part of a highlight: a rectangle of it, in device pixels from the section's
+/// top left.
+pub type Mark = (HighlightId, TextRect);
 
 /// Most matches a search lists.
 pub const MAX_HITS: usize = 1000;
@@ -130,6 +157,13 @@ pub enum Reply {
         anchor: Anchor,
         excerpt: String,
     },
+    /// The text chosen with [`Request::Select`], if any.
+    Selected {
+        section: usize,
+        selection: Option<Selection>,
+    },
+    /// The highlights of `section` as last drawn, outlined anew after they changed.
+    Marked { section: usize, marks: Vec<Mark> },
     /// The book or a section could not be read.
     Failed(String),
 }
@@ -149,6 +183,8 @@ pub struct Drawn {
     pub window: Window,
     /// The picture: as wide as the window, and as tall unless the section ends sooner.
     pub picture: RgbImage,
+    /// The outlines of the section's highlights.
+    pub marks: Vec<Mark>,
 }
 
 /// The worker's ends of its channels to the window.
@@ -245,8 +281,35 @@ impl OpenBook {
         (Anchor::Fraction(fraction), String::new())
     }
 
-    /// Draw `view`, reusing the section last drawn if it is the same one.
-    fn draw(&mut self, view: &View) -> Result<Drawn, FormatError> {
+    /// The text of `section` between `from` and `to`, if it is the section last drawn and shows
+    /// text there.
+    fn select(&mut self, section: usize, from: [f32; 2], to: [f32; 2]) -> Option<Selection> {
+        match self {
+            Self::Flowing(_, Some((shown, page))) if *shown == section => page.select(from, to),
+            Self::Flowing(..) | Self::Fixed(..) => None,
+        }
+    }
+
+    /// The outlines of the highlights of `highlights` in `section`, if it is the section last
+    /// drawn and shows text (pages of a fixed book have none).
+    fn marks(&mut self, section: usize, highlights: &[Range]) -> Vec<Mark> {
+        let Self::Flowing(_, Some((shown, page))) = self else {
+            return Vec::new();
+        };
+        if *shown != section {
+            return Vec::new();
+        }
+        let mut marks = Vec::new();
+        for range in highlights.iter().filter(|range| range.section == section) {
+            let rects = page.outline_range(&range.start, &range.end);
+            marks.extend(rects.into_iter().map(|rect| (range.id, rect)));
+        }
+        marks
+    }
+
+    /// Draw `view`, reusing the section last drawn if it is the same one; its highlights' outlines
+    /// come from `highlights`.
+    fn draw(&mut self, view: &View, highlights: &[Range]) -> Result<Drawn, FormatError> {
         let window = view.window;
         match self {
             Self::Flowing(book, current) => {
@@ -277,6 +340,7 @@ impl OpenBook {
                     height,
                     window,
                     picture,
+                    marks: self.marks(view.section, highlights),
                 })
             }
             Self::Fixed(book, current) => {
@@ -303,6 +367,7 @@ impl OpenBook {
                     height,
                     window,
                     picture,
+                    marks: Vec::new(),
                 })
             }
         }
@@ -328,14 +393,22 @@ pub fn work(path: &Path, channels: &Channels) {
     }) {
         return;
     }
+    let mut highlights = Vec::new();
+    // The section last drawn, whose highlights are outlined anew when they change.
+    let mut drawn = None;
     // `recv` waits for the next request; the window closing its end ends the loop.
     while let Ok(first) = channels.requests.recv() {
-        // Searches and questions are answered in order; of the views asked for meanwhile, only
-        // the latest matters, so it alone is drawn.
-        let mut view = None;
+        // Searches and questions are answered in order; of the views and selections asked for
+        // meanwhile, only the latest matters, so it alone is drawn or chosen.
+        let (mut view, mut select, mut remark) = (None, None, false);
         for request in std::iter::once(first).chain(channels.requests.try_iter()) {
             match request {
                 Request::Show(asked) => view = Some(asked),
+                Request::Select { section, from, to } => select = Some((section, from, to)),
+                Request::Highlights(ranges) => {
+                    highlights = ranges;
+                    remark = true;
+                }
                 Request::Search(query) => {
                     let reply = book.search(&query).map_or_else(
                         |error| Reply::Failed(error.to_string()),
@@ -357,14 +430,28 @@ pub fn work(path: &Path, channels: &Channels) {
                 }
             }
         }
-        let Some(view) = view else {
-            continue;
-        };
-        let reply = book
-            .draw(&view)
-            .map_or_else(|error| Reply::Failed(error.to_string()), Reply::Drawn);
-        if !channels.send(reply) {
-            return;
+        if let Some(view) = view {
+            let reply = match book.draw(&view, &highlights) {
+                Ok(picture) => {
+                    drawn = Some(picture.section);
+                    Reply::Drawn(picture)
+                }
+                Err(error) => Reply::Failed(error.to_string()),
+            };
+            if !channels.send(reply) {
+                return;
+            }
+        } else if let Some(section) = drawn.filter(|_| remark) {
+            let marks = book.marks(section, &highlights);
+            if !channels.send(Reply::Marked { section, marks }) {
+                return;
+            }
+        }
+        if let Some((section, from, to)) = select {
+            let selection = book.select(section, from, to);
+            if !channels.send(Reply::Selected { section, selection }) {
+                return;
+            }
         }
     }
 }

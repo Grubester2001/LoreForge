@@ -8,9 +8,11 @@
 //! sends back, shifted to the wanted position until the next one arrives, so scrolling stays
 //! smooth.
 //!
-//! Bookmarks are kept in LoreForge's own database (see [`Annotations`]) as places in the text
-//! that survive laying the book out again, so they stay put at any window or text size.
+//! Bookmarks and highlights are kept in LoreForge's own database (see [`Annotations`]) as places
+//! in the text that survive laying the book out again, so they stay put at any window or text
+//! size.
 
+mod highlights;
 mod worker;
 
 use std::path::PathBuf;
@@ -21,12 +23,15 @@ use eframe::egui::{
     self, Color32, ColorImage, Key, Rect, Sense, TextureHandle, TextureOptions, Ui,
     ViewportBuilder, ViewportId, pos2,
 };
-use loreforge_core::library::calibre::{Annotations, Bookmark, BookmarkId, LibraryError};
+use loreforge_core::library::calibre::{
+    Annotations, Bookmark, BookmarkId, Highlight, LibraryError,
+};
 use loreforge_core::library::model::Book;
 use loreforge_formats::render::{SearchHit, Window};
 use loreforge_formats::toc::{Anchor, TocEntry};
 
-use self::worker::{Channels, Drawn, Layout, MAX_HITS, Reply, Request, Scroll, View};
+use self::highlights::{Chosen, Drag, Editing};
+use self::worker::{Channels, Drawn, Layout, MAX_HITS, Mark, Reply, Request, Scroll, View};
 
 /// How far one line of the scroll wheel or an arrow key moves, in points.
 const LINE_STEP: f32 = 40.0;
@@ -82,7 +87,15 @@ pub struct Reader {
     renaming: Option<Renaming>,
     /// Whether a bookmark is to be made where the worker says the reader is.
     adding_bookmark: bool,
-    /// Why the last change to the bookmarks failed, if it did.
+    /// The book's highlights, in reading order.
+    highlights: Vec<Highlight>,
+    /// The text chosen on the page, if any.
+    chosen: Option<Chosen>,
+    /// The drag choosing text, while the pointer is held down.
+    drag: Option<Drag>,
+    /// The highlight whose note is being written, if one is.
+    editing: Option<Editing>,
+    /// Why the last change to the bookmarks or highlights failed, if it did.
     bookmark_error: Option<String>,
     /// The text in the search box.
     search_query: String,
@@ -111,6 +124,8 @@ enum Side {
     Contents,
     /// The bookmarks.
     Bookmarks,
+    /// The highlights and their notes.
+    Highlights,
 }
 
 /// A bookmark being renamed.
@@ -158,6 +173,8 @@ struct Page {
     texture: TextureHandle,
     /// What it shows.
     shown: Shown,
+    /// The outlines of the highlights in the section it shows.
+    marks: Vec<Mark>,
 }
 
 // Written by hand because `TextureHandle` does not implement `Debug`.
@@ -213,18 +230,24 @@ impl Reader {
         thread::Builder::new()
             .name("reader".to_owned())
             .spawn(move || worker::work(&path, &channels))?;
-        let (bookmarks, bookmark_error) = match annotations.as_ref().map(Annotations::bookmarks) {
-            Some(Ok(bookmarks)) => (bookmarks, None),
+        let saved = annotations
+            .as_ref()
+            .map(|annotations| -> Result<_, LibraryError> {
+                Ok((annotations.bookmarks()?, annotations.highlights()?))
+            });
+        let ((bookmarks, mut highlights), bookmark_error) = match saved {
+            Some(Ok(saved)) => (saved, None),
             Some(Err(error)) => (
-                Vec::new(),
+                (Vec::new(), Vec::new()),
                 Some(format!(
-                    "Could not read the bookmarks: {}",
+                    "Could not read the bookmarks and highlights: {}",
                     crate::library::describe(&error)
                 )),
             ),
-            None => (Vec::new(), None),
+            None => ((Vec::new(), Vec::new()), None),
         };
-        Ok(Self {
+        highlights::sort(&mut highlights);
+        let reader = Self {
             title: title.to_owned(),
             viewport: ViewportId::from_hash_of(("reader", title)),
             requests,
@@ -236,6 +259,10 @@ impl Reader {
             bookmarks,
             renaming: None,
             adding_bookmark: false,
+            highlights,
+            chosen: None,
+            drag: None,
+            editing: None,
             bookmark_error,
             search_query: String::new(),
             search: None,
@@ -246,7 +273,9 @@ impl Reader {
             requested: None,
             error: None,
             open: true,
-        })
+        };
+        reader.send_highlights();
+        Ok(reader)
     }
 
     /// Whether the window is still open.
@@ -287,6 +316,7 @@ impl Reader {
                     .show(ui, |ui| match side {
                         Side::Contents => self.contents_panel(ui),
                         Side::Bookmarks => self.bookmarks_panel(ui),
+                        Side::Highlights => self.highlights_panel(ui),
                     });
             }
             if self.search.is_some() {
@@ -312,6 +342,9 @@ impl Reader {
         ui.horizontal_wrapped(|ui| {
             self.side_button(ui, Side::Contents, !self.contents.is_empty());
             self.side_button(ui, Side::Bookmarks, self.annotations.is_some());
+            // Only flowing text can be highlighted; fixed pages are pictures.
+            let text = self.annotations.is_some() && self.layout() == Some(Layout::Flowing);
+            self.side_button(ui, Side::Highlights, text);
             let (sections, layout) = self.sections.unwrap_or((0, Layout::Flowing));
             let noun = match layout {
                 Layout::Flowing => "chapter",
@@ -356,6 +389,7 @@ impl Reader {
         let label = match side {
             Side::Contents => "Contents",
             Side::Bookmarks => "Bookmarks",
+            Side::Highlights => "Highlights",
         };
         let shown = self.side == Some(side);
         if ui
@@ -645,7 +679,7 @@ impl Reader {
         }
     }
 
-    /// Change the saved bookmarks with `change`, noting why if it fails.
+    /// Change the saved bookmarks or highlights with `change`, noting why if it fails.
     ///
     /// # Returns
     ///
@@ -662,8 +696,8 @@ impl Reader {
             }
             Err(error) => {
                 let message = crate::library::describe(&error);
-                tracing::warn!(%message, "could not save the bookmarks");
-                self.bookmark_error = Some(format!("Could not save the bookmarks: {message}"));
+                tracing::warn!(%message, "could not save a bookmark or highlight");
+                self.bookmark_error = Some(format!("Could not save the change: {message}"));
                 None
             }
         }
@@ -678,17 +712,19 @@ impl Reader {
             );
             return;
         }
-        let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click());
+        let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
         let pixels_per_point = ui.ctx().pixels_per_point();
         let window = window_for(rect, pixels_per_point, self.text_scale);
         if window.width == 0 || window.height == 0 {
             return;
         }
         self.handle_input(ui, &response, window);
+        self.choose_text(ui, &response, rect, window);
         if self.sections.is_some() {
             self.request(window);
         }
         self.paint(ui, rect, window);
+        self.selection_popup(ui, rect, window);
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Document, true, "Book page"));
     }
 
@@ -712,6 +748,7 @@ impl Reader {
                         height,
                         window,
                         picture,
+                        marks,
                     } = drawn;
                     let size = [picture.width() as usize, picture.height() as usize];
                     let image = ColorImage::from_rgb(size, picture.as_raw());
@@ -733,13 +770,24 @@ impl Reader {
                             view.scroll = Scroll::Offset(scroll);
                         }
                     }
+                    // Text chosen in another section or layout is outlined where it no longer is.
+                    if self.page.as_ref().is_some_and(|page| {
+                        (page.shown.section, page.shown.window) != (section, window)
+                    }) {
+                        self.chosen = None;
+                    }
                     if let Some(page) = &mut self.page {
                         page.texture.set(image, TextureOptions::LINEAR);
                         page.shown = shown;
+                        page.marks = marks;
                     } else {
                         let texture =
                             ctx.load_texture("reader-page", image, TextureOptions::LINEAR);
-                        self.page = Some(Page { texture, shown });
+                        self.page = Some(Page {
+                            texture,
+                            shown,
+                            marks,
+                        });
                     }
                 }
                 Ok(Reply::Found { query, hits }) => {
@@ -756,6 +804,21 @@ impl Reader {
                 }) => {
                     if std::mem::take(&mut self.adding_bookmark) {
                         self.add_bookmark(section, &anchor, &excerpt);
+                    }
+                }
+                Ok(Reply::Marked { section, marks }) => {
+                    if let Some(page) = self
+                        .page
+                        .as_mut()
+                        .filter(|page| page.shown.section == section)
+                    {
+                        page.marks = marks;
+                    }
+                }
+                Ok(Reply::Selected { section, selection }) => {
+                    // A selection that arrives after the reader moved on is no longer wanted.
+                    if section == self.section && self.drag.is_some() {
+                        self.chosen = selection.map(|selection| Chosen { section, selection });
                     }
                 }
                 Ok(Reply::Failed(error)) => self.error = Some(error),
@@ -901,7 +964,7 @@ impl Reader {
 
     /// Draw the latest picture into `rect`, shifted to the wanted scroll position.
     fn paint(&self, ui: &Ui, rect: Rect, window: Window) {
-        let Some(Page { texture, shown }) = &self.page else {
+        let Some(Page { texture, shown, .. }) = &self.page else {
             ui.painter().text(
                 rect.center(),
                 egui::Align2::CENTER_CENTER,
@@ -912,24 +975,32 @@ impl Reader {
             return;
         };
         let pixels_per_point = ui.ctx().pixels_per_point();
-        let wanted = match self.scroll {
-            Scroll::Offset(offset) if shown.section == self.section => {
-                offset.min(shown.height.saturating_sub(window.height))
-            }
-            // A new section is being laid out: the old picture stays until it arrives.
-            _ => shown.scroll,
-        };
+        let wanted = self.view_offset(*shown, window);
         // Pixel offsets are far below f32's exact range.
         #[expect(clippy::cast_precision_loss, reason = "see above")]
         let shift = (shown.scroll as f32 - wanted as f32) / pixels_per_point;
         let size = texture.resolution_vec2() / pixels_per_point;
         let top_left = pos2(rect.left(), rect.top() + shift);
-        ui.painter().with_clip_rect(rect).image(
+        let painter = ui.painter().with_clip_rect(rect);
+        painter.image(
             texture.id(),
             Rect::from_min_size(top_left, size),
             Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
             Color32::WHITE,
         );
+        self.paint_marks(&painter, rect, wanted, pixels_per_point);
+    }
+
+    /// Where the picture `shown` is shown from, in device pixels from its section's top: the
+    /// offset wanted, while the picture is of the section wanted.
+    fn view_offset(&self, shown: Shown, window: Window) -> u32 {
+        match self.scroll {
+            Scroll::Offset(offset) if shown.section == self.section => {
+                offset.min(shown.height.saturating_sub(window.height))
+            }
+            // A new section is being laid out: the old picture stays until it arrives.
+            _ => shown.scroll,
+        }
     }
 }
 

@@ -318,6 +318,70 @@ fn a_place_in_wrapped_text_follows_it_to_a_narrower_window() {
 }
 
 #[test]
+fn dragging_across_lines_selects_their_text() {
+    let (mut laid_out, _) = lay_out(&lined_page(40), "p.html", WINDOW, &[]);
+
+    // From the start of line 3 to past the end of line 4, dragged either way.
+    let selection = laid_out
+        .select([0.0, 45.0], [390.0, 65.0])
+        .expect("text chosen");
+    let backwards = laid_out
+        .select([390.0, 65.0], [0.0, 45.0])
+        .expect("text chosen");
+
+    assert_eq!(selection, backwards);
+    assert!(selection.text.starts_with("line 3"), "{:?}", selection.text);
+    assert!(selection.text.ends_with("line 4"), "{:?}", selection.text);
+    let tops: Vec<f32> = selection.rects.iter().map(|rect| rect.top).collect();
+    assert_eq!(tops, [40.0, 60.0]);
+    let heights: Vec<f32> = selection.rects.iter().map(|rect| rect.height).collect();
+    assert_eq!(heights, [20.0, 20.0]);
+    assert!(selection.rects.iter().all(|rect| rect.width > 10.0));
+    assert_eq!(
+        laid_out.select([0.0, 45.0], [0.0, 45.0]),
+        None,
+        "nothing between"
+    );
+}
+
+#[test]
+fn a_saved_range_is_outlined_again_after_laying_out_anew() {
+    let (mut laid_out, _) = lay_out(&lined_page(40), "p.html", WINDOW, &[]);
+    let selection = laid_out
+        .select([0.0, 45.0], [390.0, 65.0])
+        .expect("text chosen");
+    assert_eq!(
+        laid_out.outline_range(&selection.start, &selection.end),
+        selection.rects
+    );
+
+    laid_out.resize(Window {
+        scale: 2.0,
+        ..WINDOW
+    });
+    let tops: Vec<f32> = laid_out
+        .outline_range(&selection.start, &selection.end)
+        .iter()
+        .map(|rect| rect.top)
+        .collect();
+
+    assert_eq!(tops, [80.0, 120.0]);
+    assert_eq!(laid_out.outline_range("/4/9", "/4/10"), Vec::new());
+}
+
+#[test]
+fn a_selection_in_a_scrolled_view_is_found_by_page_position() {
+    let (mut laid_out, _) = lay_out(&lined_page(100), "p.html", WINDOW, &[]);
+    let _ = laid_out.draw(1000);
+
+    let selection = laid_out
+        .select([0.0, 1005.0], [390.0, 1005.0])
+        .expect("text chosen");
+
+    assert_eq!(selection.text, "line 51");
+}
+
+#[test]
 fn pages_without_text_have_no_places() {
     let page =
         r#"<body style="margin: 0"><div style="height: 900px; background: red"></div></body>"#;
@@ -355,4 +419,46 @@ fn premultiplied_pixels_are_laid_on_white() {
     assert_eq!(picture.get_pixel(0, 0).0, [255, 255, 255]);
     assert_eq!(picture.get_pixel(1, 0).0, [255, 127, 127]);
     assert_eq!(picture.get_pixel(2, 0).0, [10, 20, 30]);
+}
+
+#[test]
+fn a_range_starting_at_a_picture_in_the_text_is_outlined() {
+    let picture = ("pic.png", png(20, 20, RED));
+    let page = r#"<body style="margin: 0"><p style="margin: 0; line-height: 20px"><img src="pic.png"/>
+after the picture</p></body>"#;
+    let (mut laid_out, _) = lay_out(page, "p.html", WINDOW, &[picture]);
+
+    let rects = laid_out.outline_range("/4/2/2", "/4/2/3:6");
+
+    let first = rects.first().expect("the range is outlined");
+    assert_eq!(first.left, 0.0, "from the picture");
+}
+
+#[test]
+fn dragging_off_the_text_chooses_up_to_the_nearest_line() {
+    // Lines at 20 to 40 and 40 to 60, a gap, then a line at 90 to 110; text starts at x = 20.
+    let page = r#"<body style="margin: 20px"><p style="margin: 0 0 30px; line-height: 20px">
+short<br/>second</p><p style="margin: 0; line-height: 20px">next</p></body>"#;
+    let (mut laid_out, _) = lay_out(page, "p.html", WINDOW, &[]);
+    let text = |laid_out: &mut LaidOutPage, to: [f32; 2]| {
+        laid_out
+            .select([20.0, 25.0], to)
+            .map(|selection| selection.text)
+    };
+
+    // In the left margin beside the second line, in the gap below it, and below everything.
+    assert_eq!(text(&mut laid_out, [5.0, 50.0]).as_deref(), Some("short\n"));
+    assert_eq!(
+        text(&mut laid_out, [390.0, 70.0]).as_deref(),
+        Some("short\nsecond")
+    );
+    assert_eq!(
+        text(&mut laid_out, [390.0, 299.0]).as_deref(),
+        Some("short\nsecond next")
+    );
+    assert_eq!(
+        text(&mut laid_out, [20.0, 5.0]),
+        None,
+        "above the start: nothing between"
+    );
 }

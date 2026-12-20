@@ -10,6 +10,8 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use zip::write::SimpleFileOptions;
 
+use loreforge_core::library::calibre::HighlightColour;
+
 use super::*;
 use crate::theme::Theme;
 
@@ -564,6 +566,118 @@ fn bookmarks_are_renamed_and_removed() {
     harness.step();
     assert_eq!(titles(&store), Vec::<String>::new());
     harness.get_by_label("No bookmarks yet.");
+}
+
+/// Drag the pointer over the page of `harness` from `from` to `to`, points from the page's top
+/// left, and wait until the worker has chosen the text.
+fn drag_over_page(harness: &mut Harness<'_, Reader>, from: egui::Vec2, to: egui::Vec2) {
+    let page = harness.get_by_label("Book page").rect().min;
+    harness.hover_at(page + from);
+    harness.step();
+    harness.drag_at(page + from);
+    harness.step();
+    harness.hover_at(page + (from + to) / 2.0);
+    harness.step();
+    harness.hover_at(page + to);
+    harness.step();
+    harness.drop_at(page + to);
+    wait_for(harness, |reader| reader.chosen.is_some());
+}
+
+#[test]
+fn dragging_over_text_highlights_it_and_a_note_can_be_written() {
+    let folder = tempfile::tempdir().expect("a temporary folder");
+    let path = folder.path().join("book.epub");
+    write_epub(&path, &[&lined_chapter(40)]);
+    let store = Store::new();
+    let mut harness = harness_for(path, Theme::Dark, Some(store.annotations()));
+    settle(&mut harness);
+
+    // From the start of line 3 to the end of line 4.
+    drag_over_page(&mut harness, vec2(0.0, 50.0), vec2(300.0, 70.0));
+    let text = harness
+        .state()
+        .chosen
+        .as_ref()
+        .expect("chosen")
+        .selection
+        .text
+        .clone();
+    assert!(
+        text.starts_with("line 3") && text.ends_with("line 4"),
+        "{text:?}"
+    );
+    harness.get_by_label("Green").click();
+    harness.step();
+    wait_for(&mut harness, |reader| {
+        reader
+            .page
+            .as_ref()
+            .is_some_and(|page| page.marks.len() == 2)
+    });
+
+    let saved = store
+        .annotations()
+        .highlights()
+        .expect("read the highlights");
+    assert_eq!(saved.len(), 1);
+    assert_eq!(
+        (saved[0].text.as_str(), saved[0].colour),
+        (text.as_str(), HighlightColour::Green)
+    );
+    assert!(
+        harness.state().chosen.is_none(),
+        "the choice became the highlight"
+    );
+
+    // Clicking the highlight opens its note.
+    let page = harness.get_by_label("Book page").rect().min;
+    harness.drag_at(page + vec2(5.0, 50.0));
+    harness.step();
+    harness.drop_at(page + vec2(5.0, 50.0));
+    harness.step();
+    harness.step();
+    assert_eq!(harness.state().side, Some(Side::Highlights));
+    if let Some(editing) = &mut harness.state_mut().editing {
+        "A note".clone_into(&mut editing.note);
+    }
+    harness.get_by_label("Save").click();
+    harness.step();
+    harness.step();
+    let note = |store: &Store| -> Vec<String> {
+        let highlights = store
+            .annotations()
+            .highlights()
+            .expect("read the highlights");
+        highlights
+            .into_iter()
+            .map(|highlight| highlight.note)
+            .collect()
+    };
+    assert_eq!(note(&store), ["A note"]);
+    harness.get_by_label("A note");
+
+    harness.get_by_label("Remove").click();
+    harness.step();
+    wait_for(&mut harness, |reader| {
+        reader
+            .page
+            .as_ref()
+            .is_some_and(|page| page.marks.is_empty())
+    });
+    assert_eq!(note(&store), Vec::<String>::new());
+}
+
+#[test]
+fn escape_lets_go_of_the_text_chosen() {
+    let (_folder, mut harness) = harness(&[&lined_chapter(10)], Theme::Dark);
+    settle(&mut harness);
+    drag_over_page(&mut harness, vec2(0.0, 10.0), vec2(300.0, 30.0));
+
+    harness.key_press(Key::Escape);
+    harness.step();
+
+    assert!(harness.state().chosen.is_none());
 }
 
 #[test]

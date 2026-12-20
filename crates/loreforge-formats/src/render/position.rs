@@ -32,13 +32,15 @@ pub struct Place {
 }
 
 /// A line of laid-out text, in CSS pixels from the top of the page.
-struct Line<'page> {
+pub(super) struct Line<'page> {
     /// The top of the line box.
-    top: f64,
+    pub(super) top: f64,
     /// The bottom of the line box.
-    bottom: f64,
-    /// The text layout the line belongs to.
-    layout: &'page TextLayout,
+    pub(super) bottom: f64,
+    /// The inline formatting context the line belongs to.
+    pub(super) root: NodeId,
+    /// Its text layout.
+    pub(super) layout: &'page TextLayout,
     /// Where the line's text starts and ends in `layout.text`, in bytes.
     text: std::ops::Range<usize>,
 }
@@ -103,7 +105,7 @@ impl LaidOutPage {
             return self.offset_of(node);
         };
         let at = layout.offset_map.layout_offset(node.as_u64(), offset)?;
-        let origin = self.content_top(root, layout)?;
+        let (_, origin) = self.content_origin(root, layout)?;
         let scale = f64::from(layout.layout.scale());
         // The last line starting at or before the offset holds it.
         let line_top = layout
@@ -118,15 +120,15 @@ impl LaidOutPage {
     }
 
     /// Every line of laid-out text in the page, in no particular order.
-    fn lines(&self) -> impl Iterator<Item = Line<'_>> {
+    pub(super) fn lines(&self) -> impl Iterator<Item = Line<'_>> {
         self.document
             .tree()
             .iter()
             .filter_map(|(id, node)| {
                 let layout = node.element_data()?.inline_layout_data.as_deref()?;
-                Some((self.content_top(id, layout)?, layout))
+                Some((id, self.content_origin(id, layout)?.1, layout))
             })
-            .flat_map(|(origin, layout)| {
+            .flat_map(|(root, origin, layout)| {
                 let scale = f64::from(layout.layout.scale());
                 // `move` copies `origin` and `scale` into the closure, which outlives this call.
                 layout.layout.lines().map(move |line| {
@@ -134,6 +136,7 @@ impl LaidOutPage {
                     Line {
                         top: origin + f64::from(metrics.block_min_coord) / scale,
                         bottom: origin + f64::from(metrics.block_max_coord) / scale,
+                        root,
                         layout,
                         text: line.text_range(),
                     }
@@ -142,24 +145,30 @@ impl LaidOutPage {
     }
 
     /// Where the lines of the inline formatting context `root` (whose text layout is `layout`)
-    /// are measured from, in CSS pixels from the top of the page; `None` if it has no box.
-    fn content_top(&self, root: NodeId, layout: &TextLayout) -> Option<f64> {
+    /// are measured from: the left and top, in CSS pixels from the top left of the page; `None`
+    /// if it has no box.
+    pub(super) fn content_origin(&self, root: NodeId, layout: &TextLayout) -> Option<(f64, f64)> {
         let rect = self
             .document
             .get_client_bounding_rect(root)
             .filter(|rect| rect.width > 0.0 || rect.height > 0.0)?;
         let node = self.document.get_node(root)?;
         let border_box = node.final_layout();
-        let inset = border_box.border.top + border_box.padding.top + layout.block_offset;
+        let left = border_box.border.left + border_box.padding.left;
+        let top = border_box.border.top + border_box.padding.top + layout.block_offset;
         // The rectangle is relative to the current scroll position.
-        Some(rect.y + self.document.viewport_scroll().y + f64::from(inset))
+        let scroll = self.document.viewport_scroll();
+        Some((
+            rect.x + scroll.x + f64::from(left),
+            rect.y + scroll.y + f64::from(top),
+        ))
     }
 
-    /// The inline formatting context that laid out the text node `node`, and its text layout.
-    fn inline_root_of(&self, node: NodeId) -> Option<(NodeId, &TextLayout)> {
+    /// The inline formatting context that laid out `node` (a text node, or an element laid out
+    /// within a line of text, such as a picture or a line break), and its text layout.
+    pub(super) fn inline_root_of(&self, node: NodeId) -> Option<(NodeId, &TextLayout)> {
         let key = node.as_u64();
         let mut current = self.document.get_node(node)?;
-        current.text_data()?;
         loop {
             // Text in a block beside other blocks is laid out by an anonymous block, which is
             // the text's layout parent but not its parent in the document.
@@ -196,7 +205,7 @@ fn is_element(document: &BaseDocument, node: NodeId) -> bool {
 
 /// The CFI path within the page of byte `offset` of the text node `node`, or of the element
 /// `node`; `None` if `node` is not below the root element or `offset` is not in its text.
-fn path_of(document: &BaseDocument, node: NodeId, offset: usize) -> Option<String> {
+pub(super) fn path_of(document: &BaseDocument, node: NodeId, offset: usize) -> Option<String> {
     let root = document.root_element().id;
     let target = document.get_node(node)?;
     let (mut current, tail) = match target.text_data() {
@@ -240,7 +249,7 @@ fn path_of(document: &BaseDocument, node: NodeId, offset: usize) -> Option<Strin
 
 /// The text node and byte offset into its text that the CFI path `path` names, or the element
 /// it names (with offset 0) when it ends at an element or at a run with no text.
-fn resolve(document: &BaseDocument, path: &str) -> Option<(NodeId, usize)> {
+pub(super) fn resolve(document: &BaseDocument, path: &str) -> Option<(NodeId, usize)> {
     let (steps, units) = match path.rsplit_once(':') {
         Some((steps, units)) => (steps, units.parse::<usize>().ok()?),
         None => (path, 0),

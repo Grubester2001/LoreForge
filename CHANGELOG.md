@@ -134,6 +134,18 @@ All notable changes to LoreForge are recorded here. The format follows
   styled title page takes about 26 ms. The `render` feature of `loreforge-formats`, on by
   default, includes the engine (about 18 MB of the release binary); without it such books have
   no cover, as before.
+- Highlights and notes in the reader: dragging over an EPUB's text chooses it (past the text's
+  edge, up to the nearest line), and a popup below it highlights it in yellow, green, blue or
+  pink, highlights it and opens a note on it, or copies it (Ctrl+C copies too; Escape lets go).
+  Highlights are drawn over the page, and found again at any window or text size; clicking one
+  opens its note. "Highlights" lists them in reading order with their notes; choosing one goes
+  there, and each note and colour can be changed and each highlight removed. They are kept in
+  `loreforge.db` with the bookmarks. `LaidOutPage::select` chooses the text between two points
+  and `LaidOutPage::outline_range` outlines a saved range (a rectangle per line, through the
+  engine's text layout); `render::compare_places` orders places; `Annotations` adds, lists,
+  edits and removes `Highlight`s. A place on a picture within a line of text is now found too.
+  Choosing a few lines of text in a 300-paragraph chapter takes about 28 microseconds and
+  outlining a highlight about 8.
 - Bookmarks in the reader: "Bookmarks" shows them beside the page (where "Contents" shows the
   table of contents), and "Add bookmark" saves one where the reader is, named after the first
   line of text there (or the chapter, or the page of a PDF or comic). Choosing one goes back to

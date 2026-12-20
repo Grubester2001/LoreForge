@@ -30,9 +30,11 @@ use crate::{FormatError, html};
 /// between them; the URL's path is the entry's name.
 const SCHEME: &str = "book";
 
+mod marks;
 mod position;
 mod search;
 
+pub use marks::{Selection, TextRect, compare_places};
 pub use position::Place;
 pub use search::SearchHit;
 use search::{PageText, fold};
