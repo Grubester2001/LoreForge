@@ -14,6 +14,7 @@
 
 mod highlights;
 mod progress;
+mod settings;
 mod worker;
 
 use std::collections::VecDeque;
@@ -29,19 +30,19 @@ use loreforge_core::library::calibre::{
     Annotations, Bookmark, BookmarkId, Highlight, LibraryError,
 };
 use loreforge_core::library::model::Book;
-use loreforge_formats::render::{SearchHit, Window};
+use loreforge_formats::render::{PageStyle, SearchHit, Window};
 use loreforge_formats::toc::{Anchor, TocEntry};
 
 use self::highlights::{Chosen, Drag, Editing};
 use self::progress::{Progress, Purpose};
+pub use self::settings::ReaderSettings;
+use self::settings::TEXT_SCALES;
 use self::worker::{Channels, Drawn, Layout, MAX_HITS, Mark, Reply, Request, Scroll, View};
 
 /// How far one line of the scroll wheel or an arrow key moves, in points.
 const LINE_STEP: f32 = 40.0;
 /// How much of the window a page turn keeps in view, so the reader does not lose their place.
 const PAGE_OVERLAP: f32 = 0.1;
-/// Smallest and largest text size, as a multiple of the default.
-const TEXT_SCALES: (f32, f32) = (0.5, 3.0);
 /// Ctrl+F (Cmd+F on a Mac): put the cursor in the search box.
 const FIND: egui::KeyboardShortcut = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, Key::F);
 /// How wide the search box is, in points.
@@ -110,8 +111,8 @@ pub struct Reader {
     section: usize,
     /// Where in the section, as last asked for.
     scroll: Scroll,
-    /// The text size, as a multiple of the default.
-    text_scale: f32,
+    /// How the text is shown.
+    settings: ReaderSettings,
     /// The latest picture and what it shows.
     page: Option<Page>,
     /// The view last sent to the worker.
@@ -203,6 +204,8 @@ struct Shown {
     height: u32,
     /// The window it was drawn for.
     window: Window,
+    /// The style it was drawn in.
+    style: PageStyle,
 }
 
 impl Reader {
@@ -213,6 +216,7 @@ impl Reader {
     /// * `path` - The book file: an EPUB, PDF, CBZ, CBR or CB7, told by its extension.
     /// * `title` - The book's title, shown in the window's title bar.
     /// * `annotations` - Where the file's bookmarks are kept, or `None` if they cannot be.
+    /// * `settings` - How the text is shown; see [`Self::settings`] for how it was left.
     /// * `ctx` - The application's egui context, redrawn whenever a page is ready.
     ///
     /// # Errors
@@ -222,6 +226,7 @@ impl Reader {
         path: PathBuf,
         title: &str,
         annotations: Option<Annotations>,
+        settings: ReaderSettings,
         ctx: &egui::Context,
     ) -> std::io::Result<Self> {
         let (requests, worker_requests) = channel();
@@ -285,7 +290,7 @@ impl Reader {
             search: None,
             section,
             scroll,
-            text_scale: 1.0,
+            settings: settings.checked(),
             page: None,
             requested: None,
             error: None,
@@ -293,6 +298,12 @@ impl Reader {
         };
         reader.send_highlights();
         Ok(reader)
+    }
+
+    /// How the text is shown, as the reader last left it.
+    #[must_use]
+    pub const fn settings(&self) -> ReaderSettings {
+        self.settings
     }
 
     /// Whether the window is still open.
@@ -393,11 +404,12 @@ impl Reader {
                 self.search_box(ui);
                 ui.separator();
                 if ui.button("Smaller text").clicked() {
-                    self.set_text_scale(self.text_scale / 1.1);
+                    self.set_text_scale(self.settings.text_scale / 1.1);
                 }
                 if ui.button("Larger text").clicked() {
-                    self.set_text_scale(self.text_scale * 1.1);
+                    self.set_text_scale(self.settings.text_scale * 1.1);
                 }
+                ui.menu_button("Appearance", |ui| self.settings.menu(ui));
             }
             ui.separator();
             if ui.button("Close").clicked() {
@@ -728,7 +740,7 @@ impl Reader {
         }
         let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
         let pixels_per_point = ui.ctx().pixels_per_point();
-        let window = window_for(rect, pixels_per_point, self.text_scale);
+        let window = window_for(rect, pixels_per_point, self.settings.text_scale);
         if window.width == 0 || window.height == 0 {
             return;
         }
@@ -767,6 +779,7 @@ impl Reader {
                         scroll,
                         height,
                         window,
+                        style,
                         picture,
                         marks,
                     } = drawn;
@@ -777,6 +790,7 @@ impl Reader {
                         scroll,
                         height,
                         window,
+                        style,
                     };
                     // The worker settles "the end", a fragment or a fraction into an offset; keep
                     // it, so later moves start where the reader really is. The view asked for is
@@ -960,7 +974,7 @@ impl Reader {
 
     /// Change the text size, keeping it within [`TEXT_SCALES`].
     fn set_text_scale(&mut self, scale: f32) {
-        self.text_scale = scale.clamp(TEXT_SCALES.0, TEXT_SCALES.1);
+        self.settings.text_scale = scale.clamp(TEXT_SCALES.0, TEXT_SCALES.1);
     }
 
     /// Ask the worker for the current view, if it differs from the last one asked for.
@@ -969,6 +983,7 @@ impl Reader {
             section: self.section,
             scroll: self.scroll.clone(),
             window,
+            style: self.settings.style(),
         };
         if self.requested.as_ref() != Some(&view) {
             // The worker only stops when the window drops its end, so sending cannot fail

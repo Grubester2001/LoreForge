@@ -104,7 +104,8 @@ fn harness_for(
     // The harness makes its own context, so the worker wakes this one instead; `settle` draws
     // frames until the page arrives, so nothing waits on the wake-up.
     let ctx = egui::Context::default();
-    let reader = Reader::open(path, "A Book", annotations, &ctx).expect("start the reader");
+    let reader = Reader::open(path, "A Book", annotations, ReaderSettings::default(), &ctx)
+        .expect("start the reader");
     Harness::builder()
         .with_size(vec2(800.0, 900.0))
         .build_ui_state(
@@ -142,6 +143,7 @@ fn settle(harness: &mut Harness<'_, Reader>) {
                 reader.requested.as_ref().is_some_and(|view| {
                     shown.section == view.section
                         && shown.window == view.window
+                        && shown.style == view.style
                         && match view.scroll {
                             Scroll::Offset(offset) => {
                                 shown.scroll
@@ -329,11 +331,57 @@ fn larger_text_lays_the_chapter_out_taller() {
 }
 
 #[test]
+fn the_appearance_menu_restyles_the_page() {
+    let (_folder, mut harness) = harness(&[&lined_chapter(100)], Theme::Dark);
+    settle(&mut harness);
+    let before = harness.state().shown().expect("drawn").height;
+
+    harness.get_by_label("Appearance").click();
+    harness.step();
+    harness.step();
+    harness.get_by_label("Line spacing").click();
+    harness.step();
+    harness.step();
+    harness.get_by_label("2").click();
+    harness.step();
+    harness.step();
+    settle(&mut harness);
+
+    // Lines of 16-pixel text 20 pixels apart become 32 apart.
+    let after = harness.state().shown().expect("drawn").height;
+    assert!(after > before + 100 * 10, "{after} after {before}");
+    assert_eq!(harness.state().settings().line_spacing, Some(2.0));
+    harness.get_by_label("Appearance").click();
+    harness.step();
+    harness.step();
+    harness.get_by_label("Page colours").click();
+    harness.step();
+    harness.step();
+    harness.get_by_label("Sepia").click();
+    harness.step();
+    harness.step();
+    assert_eq!(
+        harness
+            .state()
+            .requested
+            .as_ref()
+            .map(|view| view.style.colours),
+        Some(settings::PageColours::Sepia.colours())
+    );
+}
+
+#[test]
 fn a_book_that_cannot_be_opened_says_why() {
     let folder = tempfile::tempdir().expect("a temporary folder");
     let ctx = egui::Context::default();
-    let reader =
-        Reader::open(folder.path().join("missing.epub"), "Missing", None, &ctx).expect("start");
+    let reader = Reader::open(
+        folder.path().join("missing.epub"),
+        "Missing",
+        None,
+        ReaderSettings::default(),
+        &ctx,
+    )
+    .expect("start");
     let mut harness = Harness::builder()
         .with_size(vec2(600.0, 400.0))
         .build_ui_state(|ui, reader: &mut Reader| reader.show(ui.ctx()), reader);

@@ -12,7 +12,7 @@ use loreforge_formats::comic::Comic;
 use loreforge_formats::epub::Book;
 use loreforge_formats::paged::PagedBook;
 use loreforge_formats::pdf::Document;
-use loreforge_formats::render::{LaidOutPage, SearchHit, Selection, TextRect, Window};
+use loreforge_formats::render::{LaidOutPage, PageStyle, SearchHit, Selection, TextRect, Window};
 use loreforge_formats::toc::{Anchor, TocEntry};
 
 /// Where in a section to show.
@@ -126,6 +126,8 @@ pub struct View {
     pub scroll: Scroll,
     /// The window's size and scale.
     pub window: Window,
+    /// How flowing text is styled (fixed pages are pictures, drawn as they are).
+    pub style: PageStyle,
 }
 
 /// How a book's sections are shaped.
@@ -183,6 +185,8 @@ pub struct Drawn {
     pub height: u32,
     /// The window it was drawn for.
     pub window: Window,
+    /// The style it was drawn in.
+    pub style: PageStyle,
     /// The picture: as wide as the window, and as tall unless the section ends sooner.
     pub picture: RgbImage,
     /// The outlines of the section's highlights.
@@ -210,11 +214,11 @@ impl Channels {
 
 /// An open book, with the section last drawn kept for the next view of it.
 enum OpenBook {
-    /// An EPUB, and its chapter last laid out (boxed, as a laid-out page is large and the
-    /// other variant small).
+    /// An EPUB, and its chapter last laid out, with the style it was laid out in (boxed, as a
+    /// laid-out page is large and the other variant small).
     Flowing(
         Book<std::io::BufReader<std::fs::File>>,
-        Option<(usize, Box<LaidOutPage>)>,
+        Option<(usize, PageStyle, Box<LaidOutPage>)>,
     ),
     /// A PDF or comic, and its page last drawn: its index, and the picture of all of it.
     Fixed(Box<dyn PagedBook>, Option<(usize, RgbImage)>),
@@ -277,7 +281,7 @@ impl OpenBook {
     /// how far down it is.
     fn locate(&self, section: usize, scroll: u32) -> (Anchor, String) {
         let height = match self {
-            Self::Flowing(_, Some((shown, page))) if *shown == section => {
+            Self::Flowing(_, Some((shown, _, page))) if *shown == section => {
                 if let Some(place) = page.place_at(scroll) {
                     return (Anchor::Text(place.path), place.excerpt);
                 }
@@ -296,7 +300,7 @@ impl OpenBook {
     /// text there.
     fn select(&mut self, section: usize, from: [f32; 2], to: [f32; 2]) -> Option<Selection> {
         match self {
-            Self::Flowing(_, Some((shown, page))) if *shown == section => page.select(from, to),
+            Self::Flowing(_, Some((shown, _, page))) if *shown == section => page.select(from, to),
             Self::Flowing(..) | Self::Fixed(..) => None,
         }
     }
@@ -304,7 +308,7 @@ impl OpenBook {
     /// The outlines of the highlights of `highlights` in `section`, if it is the section last
     /// drawn and shows text (pages of a fixed book have none).
     fn marks(&mut self, section: usize, highlights: &[Range]) -> Vec<Mark> {
-        let Self::Flowing(_, Some((shown, page))) = self else {
+        let Self::Flowing(_, Some((shown, _, page))) = self else {
             return Vec::new();
         };
         if *shown != section {
@@ -324,12 +328,15 @@ impl OpenBook {
         let window = view.window;
         match self {
             Self::Flowing(book, current) => {
+                // A page is laid out anew in a new style (see `LaidOutPage::new`).
                 let mut page = match current.take() {
-                    Some((section, mut page)) if section == view.section => {
+                    Some((section, style, mut page))
+                        if section == view.section && style == view.style =>
+                    {
                         page.resize(window);
                         page
                     }
-                    _ => Box::new(book.lay_out(view.section, window)?),
+                    _ => Box::new(book.lay_out(view.section, window, &view.style)?),
                 };
                 let height = page.content_height();
                 let scroll = view
@@ -343,13 +350,14 @@ impl OpenBook {
                         Scroll::Offset(_) | Scroll::End | Scroll::Fraction(_) => None,
                     });
                 let picture = page.draw(scroll);
-                *current = Some((view.section, page));
+                *current = Some((view.section, view.style, page));
                 Ok(Drawn {
                     section: view.section,
                     asked: view.scroll.clone(),
                     scroll,
                     height,
                     window,
+                    style: view.style,
                     picture,
                     marks: self.marks(view.section, highlights),
                 })
@@ -377,6 +385,7 @@ impl OpenBook {
                     scroll,
                     height,
                     window,
+                    style: view.style,
                     picture,
                     marks: Vec::new(),
                 })

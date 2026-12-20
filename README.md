@@ -63,7 +63,9 @@ cargo build --release -p loreforge-gui # optimized binary: target/release/lorefo
   start and end of a chapter. "Contents" shows the table of contents, "Bookmarks" the bookmarks
   ("Add bookmark" saves one where you are), "Highlights" the highlights and their notes, and
   "Find in book" (Ctrl+F) searches an EPUB. Drag over an EPUB's text to highlight it, add a
-  note or copy it. A book opens where you stopped reading, the toolbar shows how far through it
+  note or copy it. "Appearance" changes an EPUB's font, line spacing, margins and page colours
+  (Sepia, Dark and more), kept for every book with the text size. A book opens where you
+  stopped reading, the toolbar shows how far through it
   you are, and the details panel shows that too. Bookmarks, highlights and reading progress are
   kept in LoreForge's own database, not in Calibre's.
 - **Shortcuts:** `A` adds books, `E` edits the selected book, `V` reads it, Ctrl+F searches,

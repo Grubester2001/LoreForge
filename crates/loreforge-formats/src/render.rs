@@ -17,7 +17,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 
 use anyrender::ImageRenderer as _;
 use anyrender_vello_cpu::VelloCpuImageRenderer;
-use blitz_dom::{BaseDocument, DocumentConfig, NodeId};
+use blitz_dom::{BaseDocument, DocumentConfig, NodeId, UserAgentStylesheet};
 use blitz_html::HtmlDocument;
 use blitz_traits::net::{Bytes, NetHandler, NetProvider, Request, Url};
 use blitz_traits::shell::{ColorScheme, Viewport};
@@ -33,11 +33,13 @@ const SCHEME: &str = "book";
 mod marks;
 mod position;
 mod search;
+mod style;
 
 pub use marks::{Selection, TextRect, compare_places};
 pub use position::Place;
 pub use search::SearchHit;
 use search::{PageText, fold};
+pub use style::{Colours, Font, PageStyle};
 
 /// The window a page is laid out in and drawn to.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -145,8 +147,9 @@ impl fmt::Debug for LaidOutPage {
 }
 
 impl LaidOutPage {
-    /// The page `page`, the entry `name` of a book, laid out in `window`; `load` gives the bytes
-    /// of another entry of the book by name, or `None` if it has none.
+    /// The page `page`, the entry `name` of a book, laid out in `window` and styled with `style`
+    /// over the book's own styles; `load` gives the bytes of another entry of the book by name,
+    /// or `None` if it has none.
     ///
     /// The page is shown as a browser shows a file with its extension (see [`PageKind`]); text
     /// is decoded as an HTML file's is (its byte order mark or declared encoding, else UTF-8).
@@ -160,11 +163,12 @@ impl LaidOutPage {
     /// # Examples
     ///
     /// ```
-    /// use loreforge_formats::render::{LaidOutPage, Window};
+    /// use loreforge_formats::render::{LaidOutPage, PageStyle, Window};
     ///
     /// let window = Window { width: 400, height: 300, scale: 1.0 };
     /// let page = b"<p style=\"height: 1000px\">A tall page</p>";
-    /// let mut laid_out = LaidOutPage::new(page, "text/p.html", window, |_| Ok(None))?;
+    /// let style = PageStyle::default();
+    /// let mut laid_out = LaidOutPage::new(page, "text/p.html", window, &style, |_| Ok(None))?;
     /// assert!(laid_out.content_height() > 1000);
     /// let picture = laid_out.draw(500);
     /// assert_eq!(picture.dimensions(), (400, 300));
@@ -174,13 +178,21 @@ impl LaidOutPage {
         page: &[u8],
         name: &str,
         window: Window,
+        style: &PageStyle,
         mut load: impl FnMut(&str) -> Result<Option<Vec<u8>>, FormatError>,
     ) -> Result<Self, FormatError> {
         let (sender, receiver) = channel();
+        // The engine's own sheet comes first, so the reader's rules follow it in the cascade.
+        // A page is styled once: the engine does not reliably restyle a document whose
+        // user-agent sheets change, so a new style means laying the page out anew.
+        let ua_stylesheets = std::iter::once(UserAgentStylesheet::default_sheet())
+            .chain(style.sheet())
+            .collect();
         let config = DocumentConfig {
             viewport: Some(window.viewport()),
             base_url: Some(format!("{SCHEME}:///{name}")),
             net_provider: Some(Arc::new(Queue { requests: sender })),
+            ua_stylesheets,
             // `..` fills the remaining fields from `DocumentConfig::default()`.
             ..DocumentConfig::default()
         };

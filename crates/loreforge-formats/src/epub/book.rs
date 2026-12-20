@@ -15,7 +15,7 @@ use crate::FormatError;
 use crate::archive::entry_bytes;
 use crate::cover::opf::Lenient;
 use crate::cover::{folder_of, resolve};
-use crate::render::{LaidOutPage, SearchHit, Window, search_page};
+use crate::render::{LaidOutPage, PageStyle, SearchHit, Window, search_page};
 use crate::toc::{Anchor, Location, TocEntry};
 use crate::tree::{Element, parse_root};
 
@@ -50,11 +50,11 @@ impl Book<BufReader<File>> {
     ///
     /// ```no_run
     /// use loreforge_formats::epub::Book;
-    /// use loreforge_formats::render::Window;
+    /// use loreforge_formats::render::{PageStyle, Window};
     ///
     /// let mut book = Book::open("Dune.epub".as_ref())?;
     /// let window = Window { width: 800, height: 1000, scale: 1.25 };
-    /// let mut first = book.lay_out(0, window)?;
+    /// let mut first = book.lay_out(0, window, &PageStyle::default())?;
     /// let picture = first.draw(0);
     /// # Ok::<(), loreforge_formats::FormatError>(())
     /// ```
@@ -191,13 +191,18 @@ impl<R: Read + Seek> Book<R> {
     }
 
     /// The page at `index` in the spine, laid out in `window` with the stylesheets, pictures and
-    /// fonts it uses.
+    /// fonts it uses, and styled with `style` over them.
     ///
     /// # Errors
     ///
     /// [`FormatError::Invalid`] if `index` is past the end of the spine or the page is missing
     /// from the archive, [`FormatError::Zip`] or [`FormatError::Io`] if an entry cannot be read.
-    pub fn lay_out(&mut self, index: usize, window: Window) -> Result<LaidOutPage, FormatError> {
+    pub fn lay_out(
+        &mut self,
+        index: usize,
+        window: Window,
+        style: &PageStyle,
+    ) -> Result<LaidOutPage, FormatError> {
         let missing = FormatError::Invalid {
             format: "EPUB",
             reason: "a page in the spine is missing",
@@ -209,7 +214,9 @@ impl<R: Read + Seek> Book<R> {
         let page = entry_bytes(&mut self.archive, name)?.ok_or(missing)?;
         // Split borrows: the loader borrows the archive while `name` borrows the spine.
         let archive = &mut self.archive;
-        LaidOutPage::new(&page, name, window, |entry| entry_bytes(archive, entry))
+        LaidOutPage::new(&page, name, window, style, |entry| {
+            entry_bytes(archive, entry)
+        })
     }
 }
 
@@ -311,10 +318,12 @@ mod tests {
             height: 100,
             scale: 1.0,
         };
-        let mut page = book.lay_out(0, window).expect("laid out");
+        let mut page = book
+            .lay_out(0, window, &PageStyle::default())
+            .expect("laid out");
         assert_eq!(page.draw(0).get_pixel(100, 90).0, [0, 0, 255]);
         assert!(matches!(
-            book.lay_out(1, window),
+            book.lay_out(1, window, &PageStyle::default()),
             Err(FormatError::Invalid { .. })
         ));
     }
@@ -329,7 +338,7 @@ mod tests {
             scale: 1.0,
         };
         assert!(matches!(
-            book.lay_out(0, window),
+            book.lay_out(0, window, &PageStyle::default()),
             Err(FormatError::Invalid { .. })
         ));
     }

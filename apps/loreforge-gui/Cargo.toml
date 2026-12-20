@@ -25,7 +25,7 @@ egui_extras = { version = "0.38", default-features = false }
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
 jiff = "1"
 loreforge-core = { version = "0.1.0", path = "../../crates/loreforge-core" }
-loreforge-formats = { version = "0.1.0", path = "../../crates/loreforge-formats" }
+loreforge-formats = { version = "0.1.0", path = "../../crates/loreforge-formats", features = ["serde"] }
 rayon = "1"
 # The system folder picker (on Linux through the desktop portal, so no GTK is needed).
 rfd = "0.18"

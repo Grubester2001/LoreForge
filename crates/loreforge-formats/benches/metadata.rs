@@ -715,7 +715,7 @@ fn import_benchmarks(criterion: &mut Criterion) {
 /// outlining its text, as the reader does.
 #[cfg(feature = "render")]
 fn reader_benchmarks(criterion: &mut Criterion) {
-    use loreforge_formats::render::Window;
+    use loreforge_formats::render::{Colours, Font, PageStyle, Window};
 
     let paragraph = "<p>The spice must flow, and the sand remembers every footstep that crosses \
         it. Paul watched the dunes shift under the twin moons and counted the hours to dawn.</p>";
@@ -733,9 +733,30 @@ fn reader_benchmarks(criterion: &mut Criterion) {
         bench.iter(|| book.search(black_box("twin moons")).expect("search"));
     });
     criterion.bench_function("epub_lay_out_chapter", |bench| {
-        bench.iter(|| book.lay_out(0, black_box(window)).expect("lay out"));
+        bench.iter(|| {
+            book.lay_out(0, black_box(window), &PageStyle::default())
+                .expect("lay out")
+        });
     });
-    let mut page = book.lay_out(0, window).expect("lay out");
+    let styled = PageStyle {
+        font: Font::Serif,
+        line_spacing: Some(1.5),
+        margin: 40,
+        colours: Some(Colours {
+            text: [67, 52, 34],
+            background: [244, 236, 216],
+            link: [140, 70, 20],
+        }),
+    };
+    criterion.bench_function("epub_lay_out_styled_chapter", |bench| {
+        bench.iter(|| {
+            book.lay_out(0, black_box(window), black_box(&styled))
+                .expect("lay out")
+        });
+    });
+    let mut page = book
+        .lay_out(0, window, &PageStyle::default())
+        .expect("lay out");
     let narrower = Window {
         width: 800,
         ..window

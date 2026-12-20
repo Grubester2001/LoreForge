@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::reader::ReaderSettings;
 use crate::theme::Theme;
 
 /// The preferences file's name.
@@ -28,6 +29,8 @@ pub struct Preferences {
     pub last_library: Option<PathBuf>,
     /// Whether books are shown as a grid of covers rather than a table.
     pub cover_grid: bool,
+    /// How the reader shows text.
+    pub reader: ReaderSettings,
 }
 
 impl Default for Preferences {
@@ -37,6 +40,7 @@ impl Default for Preferences {
             zoom: 1.0,
             last_library: None,
             cover_grid: false,
+            reader: ReaderSettings::default(),
         }
     }
 }
@@ -104,6 +108,11 @@ mod tests {
             zoom: 1.5,
             last_library: Some(PathBuf::from("books")),
             cover_grid: true,
+            reader: ReaderSettings {
+                text_scale: 1.3,
+                margin: 40,
+                ..ReaderSettings::default()
+            },
         };
 
         preferences.save(&path).expect("save");

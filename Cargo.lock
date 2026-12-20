@@ -3318,6 +3318,7 @@ dependencies = [
  "rayon",
  "regex",
  "rusqlite",
+ "serde",
  "serde_json",
  "sevenz-rust2",
  "sha2",

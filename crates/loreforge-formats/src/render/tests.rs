@@ -22,8 +22,20 @@ fn lay_out(
     window: Window,
     entries: &[(&str, Vec<u8>)],
 ) -> (LaidOutPage, Vec<String>) {
+    lay_out_styled(markup, name, window, &PageStyle::default(), entries)
+}
+
+/// The page `markup` named `name` laid out in `window` and styled with `style`, with `entries`
+/// as the rest of the book, and the entries it asked for.
+fn lay_out_styled(
+    markup: &str,
+    name: &str,
+    window: Window,
+    style: &PageStyle,
+    entries: &[(&str, Vec<u8>)],
+) -> (LaidOutPage, Vec<String>) {
     let mut asked = Vec::new();
-    let page = LaidOutPage::new(markup.as_bytes(), name, window, |entry| {
+    let page = LaidOutPage::new(markup.as_bytes(), name, window, style, |entry| {
         asked.push(entry.to_owned());
         Ok(entries
             .iter()
@@ -461,4 +473,103 @@ short<br/>second</p><p style="margin: 0; line-height: 20px">next</p></body>"#;
         None,
         "above the start: nothing between"
     );
+}
+
+/// A paragraph of `count` narrow letters, set in `font` by the book, in a window too narrow for
+/// them on one line.
+fn narrow_letters(count: usize, font: &str) -> String {
+    format!(
+        r#"<p style="margin: 0; font-family: {font}; line-height: 20px">{}</p>"#,
+        "i ".repeat(count)
+    )
+}
+
+/// The height in CSS pixels of the page `markup` styled with `style`.
+fn styled_height(markup: &str, style: &PageStyle) -> u32 {
+    let narrow = Window {
+        width: 200,
+        height: 20,
+        scale: 1.0,
+    };
+    lay_out_styled(markup, "page.html", narrow, style, &[])
+        .0
+        .content_height()
+}
+
+#[test]
+fn the_readers_font_replaces_the_books_but_not_in_code() {
+    let fixed = narrow_letters(400, "monospace");
+    let sans = PageStyle {
+        font: Font::SansSerif,
+        ..PageStyle::default()
+    };
+
+    // Narrow letters in a proportional face take fewer lines than in a fixed-width one.
+    assert!(styled_height(&fixed, &sans) < styled_height(&fixed, &PageStyle::default()));
+    let code = format!("<code>{}</code>", narrow_letters(400, "monospace"));
+    assert_eq!(
+        styled_height(&code, &sans),
+        styled_height(&code, &PageStyle::default()),
+        "code keeps its face"
+    );
+}
+
+#[test]
+fn line_spacing_replaces_the_books() {
+    let page = narrow_letters(400, "serif");
+    let book = styled_height(&page, &PageStyle::default());
+    let lines = (book - 16) / 20;
+    let double = PageStyle {
+        line_spacing: Some(2.0),
+        ..PageStyle::default()
+    };
+
+    let spaced = styled_height(&page, &double);
+
+    // The default text is 16 pixels, so each line becomes 32 tall; the body's default margins
+    // of 8 pixels stay.
+    assert_eq!(spaced, lines * 32 + 16);
+    let ignored = PageStyle {
+        line_spacing: Some(f32::NAN),
+        ..PageStyle::default()
+    };
+    assert_eq!(
+        styled_height(&page, &ignored),
+        book,
+        "a spacing that is not a number"
+    );
+}
+
+#[test]
+fn margins_and_colours_replace_the_books() {
+    let page = r#"<body style="margin: 0; background: #ff0000; color: #0000ff">
+        <div style="height: 40px; background: #0000ff"></div><p>Text</p></body>"#;
+    let dark = Colours {
+        text: [230, 230, 230],
+        background: [20, 30, 40],
+        link: [100, 150, 250],
+    };
+    let style = PageStyle {
+        margin: 50,
+        colours: Some(dark),
+        ..PageStyle::default()
+    };
+
+    let (mut laid_out, _) = lay_out_styled(page, "page.html", WINDOW, &style, &[]);
+    let picture = laid_out.draw(0);
+
+    assert!(
+        near(*picture.get_pixel(10, 10), dark.background),
+        "the margin"
+    );
+    assert!(
+        near(*picture.get_pixel(200, 10), dark.background),
+        "the block is see-through"
+    );
+    assert!(
+        near(*picture.get_pixel(200, 290), dark.background),
+        "below the page's end"
+    );
+    let style = style.css().expect("a stylesheet");
+    assert!(style.contains("#e6e6e6"), "{style}");
 }

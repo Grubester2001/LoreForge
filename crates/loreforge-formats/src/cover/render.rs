@@ -10,7 +10,7 @@
 
 use crate::FormatError;
 use crate::cover::{JPEG_QUALITY, encode_jpeg};
-use crate::render::{LaidOutPage, PageKind, Window};
+use crate::render::{LaidOutPage, PageKind, PageStyle, Window};
 
 /// The size of the picture, in pixels.
 pub(crate) const PAGE_SIZE: (u32, u32) = (1240, 1752);
@@ -39,9 +39,15 @@ pub(crate) fn render_page(
     load: impl FnMut(&str) -> Result<Option<Vec<u8>>, FormatError>,
 ) -> Result<Vec<u8>, FormatError> {
     let mut laid_out = if PageKind::of(name) == PageKind::Image {
-        LaidOutPage::new(IMAGE_VIEW, "view.html", PAGE_WINDOW, load)?
+        LaidOutPage::new(
+            IMAGE_VIEW,
+            "view.html",
+            PAGE_WINDOW,
+            &PageStyle::default(),
+            load,
+        )?
     } else {
-        LaidOutPage::new(page, name, PAGE_WINDOW, load)?
+        LaidOutPage::new(page, name, PAGE_WINDOW, &PageStyle::default(), load)?
     };
     encode_jpeg(&laid_out.draw(0), JPEG_QUALITY)
 }

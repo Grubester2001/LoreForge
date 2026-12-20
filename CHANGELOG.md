@@ -134,6 +134,14 @@ All notable changes to LoreForge are recorded here. The format follows
   styled title page takes about 26 ms. The `render` feature of `loreforge-formats`, on by
   default, includes the engine (about 18 MB of the release binary); without it such books have
   no cover, as before.
+- Font, margin and colour controls in the reader: "Appearance" sets an EPUB's typeface (the
+  book's own, serif, sans-serif or monospace; code keeps its fixed-width face), line spacing,
+  margins at the sides, and page colours (the book's own, Light, Sepia, Dark, Dark Blue or
+  Gray), over the book's own styles. These and the text size are kept in the preferences, so
+  every book opens the same way. `render::PageStyle` turns the choices into a stylesheet that
+  outranks the book's; `LaidOutPage::new` and `epub::Book::lay_out` take one. Laying a
+  300-paragraph chapter out in a style takes about 6.2 milliseconds, against 6.1 without.
+  The `serde` feature of `loreforge-formats` lets the choices be saved.
 - Reading progress: a book opens where reading last stopped, in the chapter and on the line it
   was at, and the reader's toolbar shows how far through the book it is (by each chapter's
   size, and 100% once the end is shown). Where the reader is is saved once the page has stayed

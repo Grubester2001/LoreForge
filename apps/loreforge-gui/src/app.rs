@@ -16,7 +16,7 @@ use crate::edit_dialog::{Decision, EditDialog};
 use crate::jobs::Jobs;
 use crate::library::{LibraryState, describe};
 use crate::preferences::Preferences;
-use crate::reader::Reader;
+use crate::reader::{Reader, ReaderSettings};
 use crate::shortcuts::{self, Action};
 use crate::tag_browser::TagBrowser;
 use crate::theme::Theme;
@@ -44,6 +44,8 @@ pub struct LoreForgeApp {
     edit_dialog: Option<EditDialog>,
     /// The book reader's window, while it is open.
     reader: Option<Reader>,
+    /// How the reader shows text, as it was last left.
+    reader_settings: ReaderSettings,
     /// Background jobs, and the panel listing them.
     jobs: Jobs<JobOutput>,
     /// Where preferences are kept, if anywhere (tests keep none).
@@ -75,6 +77,7 @@ impl LoreForgeApp {
         ctx.set_zoom_factor(saved.zoom.clamp(MIN_ZOOM, MAX_ZOOM));
         let mut app = Self {
             theme: saved.theme,
+            reader_settings: saved.reader.checked(),
             preferences_path: path,
             ..Self::default()
         };
@@ -273,7 +276,7 @@ impl LoreForgeApp {
         let title = book.title.clone();
         // The book open before, if any, keeps where it was.
         self.finish_reading();
-        match Reader::open(path, &title, annotations, ctx) {
+        match Reader::open(path, &title, annotations, self.reader_settings, ctx) {
             Ok(reader) => self.reader = Some(reader),
             Err(error) => tracing::error!(%error, "could not start the reader"),
         }
@@ -283,6 +286,7 @@ impl LoreForgeApp {
     fn reader_frame(&mut self, ctx: &egui::Context) {
         if let Some(reader) = &mut self.reader {
             reader.show(ctx);
+            self.reader_settings = reader.settings();
             if !reader.is_open() {
                 self.finish_reading();
             }
@@ -310,6 +314,7 @@ impl LoreForgeApp {
             zoom: ctx.zoom_factor(),
             last_library,
             cover_grid: self.book_list.view() == View::Grid,
+            reader: self.reader_settings,
         }
     }
 
