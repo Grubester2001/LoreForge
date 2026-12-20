@@ -499,6 +499,44 @@ fn a_bookmark_is_saved_where_the_reader_is_and_leads_back() {
 }
 
 #[test]
+fn the_book_reopens_where_reading_stopped_and_says_how_far_through_it_is() {
+    let folder = tempfile::tempdir().expect("a temporary folder");
+    let path = folder.path().join("book.epub");
+    write_epub(&path, &[&lined_chapter(200), SHORT]);
+    let store = Store::new();
+    let mut harness = harness_for(path.clone(), Theme::Dark, Some(store.annotations()));
+    settle(&mut harness);
+    press(&mut harness, Key::PageDown);
+    let (_, scroll) = drawn(&harness);
+    let fraction = harness.state().fraction_read().expect("the book is open");
+    harness.get_by_label(&format!("{:.0}%", fraction * 100.0));
+
+    let (book, kept) = harness
+        .state_mut()
+        .finish()
+        .expect("where reading stopped is kept");
+
+    assert_eq!(book, loreforge_core::library::ids::BookId::new(1));
+    assert!(0.0 < kept && kept < 1.0, "part way through: {kept}");
+    let saved = store
+        .annotations()
+        .reading_position()
+        .expect("read the position")
+        .expect("a position is saved");
+    assert_eq!(saved.section, 0);
+    assert!((saved.progress - kept).abs() < 1e-6);
+    drop(harness);
+    let mut reopened = harness_for(path, Theme::Dark, Some(store.annotations()));
+    settle(&mut reopened);
+    let line = (scroll + 10) / 20 + 1;
+    assert_eq!(
+        drawn(&reopened),
+        (0, (line - 1) * 20),
+        "the top of the line read"
+    );
+}
+
+#[test]
 fn a_bookmark_on_a_comic_page_keeps_how_far_down_it_is() {
     let folder = tempfile::tempdir().expect("a temporary folder");
     let path = folder.path().join("issue.cbz");

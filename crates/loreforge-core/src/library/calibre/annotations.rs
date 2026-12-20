@@ -1,8 +1,11 @@
-//! What a reader marks in a book: its bookmarks and its highlights (with notes), kept in
-//! LoreForge's own database (see [`sidecar`](super::sidecar)) rather than in Calibre's, for each
-//! format of each book, since a place in an EPUB means nothing in the same book's PDF.
+//! What a reader marks in a book: its bookmarks, its highlights (with notes) and where reading
+//! stopped, kept in LoreForge's own database (see [`sidecar`](super::sidecar)) rather than in
+//! Calibre's, for each format of each book, since a place in an EPUB means nothing in the same
+//! book's PDF.
 
-use rusqlite::params;
+use std::collections::HashMap;
+
+use rusqlite::{OptionalExtension, params};
 
 use super::sidecar::Sidecar;
 use super::{CalibreLibrary, LibraryError};
@@ -102,6 +105,17 @@ pub struct NewHighlight<'a> {
     pub colour: HighlightColour,
 }
 
+/// Where reading of a book stopped.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReadingPosition {
+    /// The section: a chapter of an EPUB's spine or a page of a PDF, from 0.
+    pub section: usize,
+    /// Where in the section, as the reader writes places (opaque here).
+    pub anchor: String,
+    /// How far through the book that is, from 0 at the start to 1 at the end.
+    pub progress: f32,
+}
+
 /// The bookmarks and highlights of one format of one book, with its own connection to the database, so a
 /// reader can keep it while the library is used elsewhere.
 #[derive(Debug)]
@@ -139,9 +153,88 @@ impl CalibreLibrary {
             format: format.to_owned(),
         })
     }
+
+    /// How far through each book reading has got: for a book read in several formats, as last
+    /// saved in any of them.
+    ///
+    /// # Returns
+    ///
+    /// Each book read, with its progress from 0 to 1; none if LoreForge has kept nothing for
+    /// this library yet (the database is not created just to read it).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LibraryError::SidecarTooNew`] if a newer LoreForge wrote the database, and
+    /// [`LibraryError::Database`] if SQLite fails.
+    pub fn reading_progress(&mut self) -> Result<HashMap<BookId, f32>, LibraryError> {
+        if !self.sidecar_path()?.is_some_and(|path| path.is_file()) && self.sidecar.is_none() {
+            return Ok(HashMap::new());
+        }
+        let sidecar = self.sidecar()?;
+        let mut statement = sidecar
+            .conn
+            .prepare_cached("SELECT book, progress FROM reading_positions ORDER BY updated")?;
+        let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        // Later rows replace earlier ones, so each book keeps its latest.
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
 }
 
 impl Annotations {
+    /// The book these are the annotations of.
+    #[must_use]
+    pub fn book(&self) -> BookId {
+        self.book
+    }
+
+    /// Where reading of this format stopped, if it was saved.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LibraryError::Database`] if SQLite fails.
+    pub fn reading_position(&self) -> Result<Option<ReadingPosition>, LibraryError> {
+        let position = self
+            .sidecar
+            .conn
+            .prepare_cached(
+                "SELECT section, anchor, progress FROM reading_positions \
+                 WHERE book = ?1 AND format = ?2",
+            )?
+            .query_row(params![self.book, self.format], |row| {
+                Ok(ReadingPosition {
+                    // A negative section is corrupt; it is read as the first.
+                    section: usize::try_from(row.get::<_, i64>(0)?).unwrap_or_default(),
+                    anchor: row.get(1)?,
+                    progress: row.get(2)?,
+                })
+            })
+            .optional()?;
+        Ok(position)
+    }
+
+    /// Save where reading of this format stopped, replacing what was saved before.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LibraryError::Database`] if SQLite fails.
+    pub fn save_reading_position(&self, position: &ReadingPosition) -> Result<(), LibraryError> {
+        self.sidecar
+            .conn
+            .prepare_cached(
+                "INSERT OR REPLACE INTO reading_positions \
+                 (book, format, section, anchor, progress, updated) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            )?
+            .execute(params![
+                self.book,
+                self.format,
+                i64::try_from(position.section).unwrap_or(i64::MAX),
+                position.anchor,
+                position.progress.clamp(0.0, 1.0),
+                jiff::Timestamp::now().as_millisecond()
+            ])?;
+        Ok(())
+    }
     /// Every bookmark, in the order they were made.
     ///
     /// # Errors
@@ -423,6 +516,47 @@ mod tests {
                 colour: HighlightColour::Pink,
                 ..saved
             }]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn the_reading_position_is_replaced_and_the_latest_format_gives_the_progress()
+    -> Result<(), LibraryError> {
+        let (library, data) = (library_folder()?, tempfile::tempdir()?);
+        let mut opened = CalibreLibrary::open(library.path(), super::super::OpenMode::ReadWrite)?
+            .with_data_dir(data.path());
+        assert_eq!(opened.reading_progress()?, HashMap::new());
+        assert!(
+            !opened.sidecar_path()?.is_some_and(|path| path.exists()),
+            "reading the progress creates nothing"
+        );
+        let epub = opened.annotations(BookId::new(1), "EPUB")?;
+        assert_eq!(epub.reading_position()?, None);
+        let place = |section, progress| ReadingPosition {
+            section,
+            anchor: "/4/2/1:0".to_owned(),
+            progress,
+        };
+
+        epub.save_reading_position(&place(1, 0.1))?;
+        epub.save_reading_position(&place(3, 0.4))?;
+        // Saved a moment later, so its time is later.
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        opened
+            .annotations(BookId::new(1), "PDF")?
+            .save_reading_position(&place(9, 0.7))?;
+        opened
+            .annotations(BookId::new(2), "EPUB")?
+            .save_reading_position(&place(0, 2.0))?;
+
+        assert_eq!(epub.reading_position()?, Some(place(3, 0.4)));
+        let progress = opened.reading_progress()?;
+        assert_eq!(progress.get(&BookId::new(1)), Some(&0.7));
+        assert_eq!(
+            progress.get(&BookId::new(2)),
+            Some(&1.0),
+            "kept within 0 to 1"
         );
         Ok(())
     }

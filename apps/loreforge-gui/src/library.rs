@@ -1,6 +1,7 @@
 //! Opening a Calibre library on a background thread, so the window keeps drawing while a large
 //! library loads.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
@@ -8,6 +9,7 @@ use std::thread;
 use eframe::egui;
 use loreforge_core::library::calibre::{CalibreLibrary, LibraryError, OpenMode};
 use loreforge_core::library::categories::{Category, categories};
+use loreforge_core::library::ids::BookId;
 use loreforge_core::library::model::Book;
 
 /// An open library and every book in it.
@@ -19,6 +21,8 @@ pub struct LoadedLibrary {
     pub books: Vec<Book>,
     /// The tag browser's categories of those books.
     pub categories: Vec<Category>,
+    /// How far through each book read in LoreForge reading has got, from 0 to 1.
+    pub progress: HashMap<BookId, f32>,
 }
 
 /// What the window knows about its library.
@@ -132,13 +136,19 @@ impl LibraryState {
 
 /// Open the library at `root` and read all its books.
 fn load(root: &Path) -> Result<LoadedLibrary, LibraryError> {
-    let library = CalibreLibrary::open(root, OpenMode::ReadWrite)?;
+    let mut library = CalibreLibrary::open(root, OpenMode::ReadWrite)?;
     let books = library.books()?;
     let categories = categories(&books);
+    // Without it the library still opens; the books only show no progress.
+    let progress = library.reading_progress().unwrap_or_else(|error| {
+        tracing::warn!(error = %describe(&error), "reading progress is unavailable");
+        HashMap::new()
+    });
     Ok(LoadedLibrary {
         library,
         books,
         categories,
+        progress,
     })
 }
 

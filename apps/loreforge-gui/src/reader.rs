@@ -13,8 +13,10 @@
 //! size.
 
 mod highlights;
+mod progress;
 mod worker;
 
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::thread;
@@ -31,6 +33,7 @@ use loreforge_formats::render::{SearchHit, Window};
 use loreforge_formats::toc::{Anchor, TocEntry};
 
 use self::highlights::{Chosen, Drag, Editing};
+use self::progress::{Progress, Purpose};
 use self::worker::{Channels, Drawn, Layout, MAX_HITS, Mark, Reply, Request, Scroll, View};
 
 /// How far one line of the scroll wheel or an arrow key moves, in points.
@@ -85,8 +88,10 @@ pub struct Reader {
     bookmarks: Vec<Bookmark>,
     /// The bookmark being renamed, if one is.
     renaming: Option<Renaming>,
-    /// Whether a bookmark is to be made where the worker says the reader is.
-    adding_bookmark: bool,
+    /// Why the worker was asked where views are, in the order it was asked.
+    locating: VecDeque<Purpose>,
+    /// How far through the book the reader is, and what of it was saved.
+    progress: Progress,
     /// The book's highlights, in reading order.
     highlights: Vec<Highlight>,
     /// The text chosen on the page, if any.
@@ -233,20 +238,31 @@ impl Reader {
         let saved = annotations
             .as_ref()
             .map(|annotations| -> Result<_, LibraryError> {
-                Ok((annotations.bookmarks()?, annotations.highlights()?))
+                Ok((
+                    annotations.bookmarks()?,
+                    annotations.highlights()?,
+                    annotations.reading_position()?,
+                ))
             });
-        let ((bookmarks, mut highlights), bookmark_error) = match saved {
+        let ((bookmarks, mut highlights, position), bookmark_error) = match saved {
             Some(Ok(saved)) => (saved, None),
             Some(Err(error)) => (
-                (Vec::new(), Vec::new()),
+                (Vec::new(), Vec::new(), None),
                 Some(format!(
                     "Could not read the bookmarks and highlights: {}",
                     crate::library::describe(&error)
                 )),
             ),
-            None => ((Vec::new(), Vec::new()), None),
+            None => ((Vec::new(), Vec::new(), None), None),
         };
         highlights::sort(&mut highlights);
+        // The book opens where reading stopped, or at its start.
+        let (section, scroll) = position.map_or((0, Scroll::Offset(0)), |position| {
+            (
+                position.section,
+                Scroll::to(&Anchor::decode(&position.anchor)),
+            )
+        });
         let reader = Self {
             title: title.to_owned(),
             viewport: ViewportId::from_hash_of(("reader", title)),
@@ -258,7 +274,8 @@ impl Reader {
             annotations,
             bookmarks,
             renaming: None,
-            adding_bookmark: false,
+            locating: VecDeque::new(),
+            progress: Progress::default(),
             highlights,
             chosen: None,
             drag: None,
@@ -266,8 +283,8 @@ impl Reader {
             bookmark_error,
             search_query: String::new(),
             search: None,
-            section: 0,
-            scroll: Scroll::Offset(0),
+            section,
+            scroll,
             text_scale: 1.0,
             page: None,
             requested: None,
@@ -308,6 +325,7 @@ impl Reader {
                 self.open = false;
             }
             self.receive(ui.ctx());
+            self.keep_progress(ui.ctx());
             egui::Panel::top("reader_toolbar").show(ui, |ui| self.toolbar(ui));
             if let Some(side) = self.side {
                 egui::Panel::left("reader_side")
@@ -364,6 +382,10 @@ impl Reader {
                     Layout::Fixed => "Page",
                 };
                 ui.label(format!("{noun} {} of {sections}", self.section + 1));
+            }
+            if let Some(fraction) = self.fraction_read() {
+                ui.label(format!("{:.0}%", fraction * 100.0))
+                    .on_hover_text("How far through the book this is");
             }
             // Only flowing text can be made larger or searched; fixed pages are pictures.
             if layout == Layout::Flowing {
@@ -546,7 +568,7 @@ impl Reader {
             .is_some_and(|shown| shown.section == self.section);
         if ui
             .add_enabled(
-                here && !self.adding_bookmark,
+                here && !self.locating.contains(&Purpose::Bookmark),
                 egui::Button::new("Add bookmark"),
             )
             .clicked()
@@ -606,15 +628,7 @@ impl Reader {
                     .shown()
                     .filter(|shown| shown.section == self.section)
                     .map_or(0, |shown| shown.scroll);
-                let section = self.section;
-                // As for views, a failed send means the worker is gone and nothing more happens.
-                if self
-                    .requests
-                    .send(Request::Locate { section, scroll })
-                    .is_ok()
-                {
-                    self.adding_bookmark = true;
-                }
+                self.locate(Purpose::Bookmark, (self.section, scroll));
             }
             BookmarkAction::Go(index) => {
                 if let Some(bookmark) = self.bookmarks.get(index) {
@@ -736,9 +750,15 @@ impl Reader {
                     sections,
                     layout,
                     contents,
+                    weights,
                 }) => {
                     self.sections = Some((sections, layout));
                     self.contents = contents;
+                    self.progress = Progress::new(&weights);
+                    // A place saved in a book that has since lost sections is not there.
+                    if self.section >= sections {
+                        self.go_to_section(0, Scroll::Offset(0));
+                    }
                 }
                 Ok(Reply::Drawn(drawn)) => {
                     let Drawn {
@@ -801,11 +821,7 @@ impl Reader {
                     section,
                     anchor,
                     excerpt,
-                }) => {
-                    if std::mem::take(&mut self.adding_bookmark) {
-                        self.add_bookmark(section, &anchor, &excerpt);
-                    }
-                }
+                }) => self.located(section, &anchor, &excerpt),
                 Ok(Reply::Marked { section, marks }) => {
                     if let Some(page) = self
                         .page
@@ -1001,6 +1017,14 @@ impl Reader {
             // A new section is being laid out: the old picture stays until it arrives.
             _ => shown.scroll,
         }
+    }
+}
+
+/// A reader dropped without [`Reader::finish`] (the application closing, or another book opened
+/// in its place) still saves where it was.
+impl Drop for Reader {
+    fn drop(&mut self) {
+        let _ = self.finish();
     }
 }
 

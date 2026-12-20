@@ -140,11 +140,13 @@ pub enum Layout {
 /// What the worker sends back.
 #[derive(Debug)]
 pub enum Reply {
-    /// The book is open, with this many sections, shaped so, and this table of contents.
+    /// The book is open, with this many sections, shaped so, and this table of contents; each
+    /// section weighs `weights` of the book (its size in bytes, or 1 for each fixed page).
     Opened {
         sections: usize,
         layout: Layout,
         contents: Vec<TocEntry>,
+        weights: Vec<u64>,
     },
     /// A view was drawn.
     Drawn(Drawn),
@@ -238,6 +240,15 @@ impl OpenBook {
         match self {
             Self::Flowing(book, _) => (book.spine().len(), Layout::Flowing),
             Self::Fixed(book, _) => (book.page_count(), Layout::Fixed),
+        }
+    }
+
+    /// How much of the book each section is: an EPUB page's size in bytes, or 1 for each page
+    /// of a fixed book.
+    fn weights(&mut self) -> Vec<u64> {
+        match self {
+            Self::Flowing(book, _) => book.spine_sizes(),
+            Self::Fixed(book, _) => vec![1; book.page_count()],
         }
     }
 
@@ -386,10 +397,12 @@ pub fn work(path: &Path, channels: &Channels) {
     };
     let (sections, layout) = book.sections();
     let contents = book.contents();
+    let weights = book.weights();
     if !channels.send(Reply::Opened {
         sections,
         layout,
         contents,
+        weights,
     }) {
         return;
     }

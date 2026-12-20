@@ -46,6 +46,7 @@ use thiserror::Error;
 pub use self::add::{AddOutcome, DuplicateReason, Duplicates};
 pub use self::annotations::{
     Annotations, Bookmark, BookmarkId, Highlight, HighlightColour, HighlightId, NewHighlight,
+    ReadingPosition,
 };
 pub use self::auto_add::{AutoAddOptions, AutoAdded};
 use self::backup::BackupWriter;

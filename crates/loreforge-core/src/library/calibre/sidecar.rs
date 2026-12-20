@@ -63,6 +63,17 @@ const MIGRATIONS: &[&str] = &[
          note    TEXT    NOT NULL DEFAULT ''
      );
      CREATE INDEX highlights_by_book ON highlights(book, format);",
+    // 4: where the reader left each format of a book, how far through it that is (0 to 1) and
+    // when it was saved (Unix milliseconds), so the latest across formats is the book's.
+    "CREATE TABLE reading_positions (
+         book     INTEGER NOT NULL,
+         format   TEXT    NOT NULL COLLATE NOCASE,
+         section  INTEGER NOT NULL,
+         anchor   TEXT    NOT NULL,
+         progress REAL    NOT NULL,
+         updated  INTEGER NOT NULL,
+         PRIMARY KEY (book, format)
+     ) WITHOUT ROWID;",
 ];
 
 /// The open sidecar database.

@@ -72,7 +72,8 @@ pub fn show(
             .num_columns(2)
             .spacing([8.0, 4.0])
             .show(ui, |ui| {
-                for (name, value) in rows(book, time_zone) {
+                let progress = loaded.progress.get(&book.id).copied();
+                for (name, value) in rows(book, progress, time_zone) {
                     if !value.is_empty() {
                         ui.label(RichText::new(name).weak());
                         ui.add(egui::Label::new(value).wrap());
@@ -89,7 +90,10 @@ pub fn show(
 }
 
 /// The fields shown, each with its name; empty values are skipped when drawn.
-fn rows(book: &Book, time_zone: &TimeZone) -> [(&'static str, String); 10] {
+///
+/// `progress` is how far through the book reading in LoreForge has got, from 0 to 1, if it
+/// has been read here.
+fn rows(book: &Book, progress: Option<f32>, time_zone: &TimeZone) -> [(&'static str, String); 11] {
     [
         ("Authors", display::authors(book)),
         (
@@ -135,6 +139,12 @@ fn rows(book: &Book, time_zone: &TimeZone) -> [(&'static str, String); 10] {
                 .collect::<Vec<_>>()
                 .join(", "),
         ),
+        (
+            "Progress",
+            progress.map_or_else(String::new, |fraction| {
+                format!("{:.0}% read", fraction * 100.0)
+            }),
+        ),
     ]
 }
 
@@ -158,6 +168,8 @@ mod tests {
             index: 1.0,
         });
         book.comments = Some("<p>Spice &amp; sand.</p>".to_owned());
+        let id = book.id;
+        loaded.progress.insert(id, 0.426);
         let mut harness = Harness::new_ui_state(
             |ui,
              (loaded, covers, edit, _): &mut (
@@ -181,6 +193,7 @@ mod tests {
         harness.get_by_label("Book 1 of Dune");
         harness.get_by_label("TXT");
         harness.get_by_label("Spice & sand.");
+        harness.get_by_label("43% read");
         harness.get_by_label("Edit metadata").click();
         harness.run();
         assert_eq!(harness.state().2, Some(Request::Edit));

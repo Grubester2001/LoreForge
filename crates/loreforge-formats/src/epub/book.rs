@@ -114,6 +114,18 @@ impl<R: Read + Seek> Book<R> {
         &self.spine
     }
 
+    /// The size in bytes of each page of the spine, uncompressed, in reading order (0 for a
+    /// page missing from the archive): a measure of how much of the book each page is.
+    #[must_use]
+    pub fn spine_sizes(&mut self) -> Vec<u64> {
+        // Only each entry's header is read, not its contents.
+        let archive = &mut self.archive;
+        self.spine
+            .iter()
+            .map(|name| archive.by_name(name).map_or(0, |entry| entry.size()))
+            .collect()
+    }
+
     /// The position in the spine of the page named `name`, as a link inside the book names it
     /// (resolved to an archive name, without a `#fragment`).
     #[must_use]
@@ -267,6 +279,22 @@ mod tests {
         );
         assert_eq!(book.spine_index("OEBPS/text/one.xhtml"), Some(1));
         assert_eq!(book.spine_index("OEBPS/style.css"), None);
+    }
+
+    #[test]
+    fn page_sizes_are_their_uncompressed_lengths() {
+        let long = b"<html><body><p>Much more text than the other page</p></body></html>";
+        let data = book(
+            MANIFEST,
+            r#"<itemref idref="a"/><itemref idref="b"/>"#,
+            &[
+                ("OEBPS/text/one.xhtml", PAGE),
+                ("OEBPS/text/my two.xhtml", long),
+            ],
+        );
+        let mut book = Book::from_reader(Cursor::new(data)).expect("a book");
+
+        assert_eq!(book.spine_sizes(), [PAGE.len() as u64, long.len() as u64]);
     }
 
     #[test]

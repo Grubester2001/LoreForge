@@ -134,6 +134,13 @@ All notable changes to LoreForge are recorded here. The format follows
   styled title page takes about 26 ms. The `render` feature of `loreforge-formats`, on by
   default, includes the engine (about 18 MB of the release binary); without it such books have
   no cover, as before.
+- Reading progress: a book opens where reading last stopped, in the chapter and on the line it
+  was at, and the reader's toolbar shows how far through the book it is (by each chapter's
+  size, and 100% once the end is shown). Where the reader is is saved once the page has stayed
+  put for a second and again as the reader closes, in `loreforge.db` with the bookmarks, and the
+  library's details panel shows each book's progress ("43% read"). `Annotations` saves and
+  reads the `ReadingPosition`, `CalibreLibrary::reading_progress` gives every book's progress
+  at once, and `EpubBook::spine_sizes` gives each chapter's size.
 - Highlights and notes in the reader: dragging over an EPUB's text chooses it (past the text's
   edge, up to the nearest line), and a popup below it highlights it in yellow, green, blue or
   pink, highlights it and opens a note on it, or copies it (Ctrl+C copies too; Escape lets go).

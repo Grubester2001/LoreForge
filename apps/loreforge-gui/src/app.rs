@@ -269,7 +269,11 @@ impl LoreForgeApp {
                 tracing::warn!(error = %crate::library::describe(error), "bookmarks are unavailable");
             })
             .ok();
-        match Reader::open(path, &book.title, annotations, ctx) {
+        // Copied out, as `book` borrows the library that finishing the open book updates.
+        let title = book.title.clone();
+        // The book open before, if any, keeps where it was.
+        self.finish_reading();
+        match Reader::open(path, &title, annotations, ctx) {
             Ok(reader) => self.reader = Some(reader),
             Err(error) => tracing::error!(%error, "could not start the reader"),
         }
@@ -280,8 +284,17 @@ impl LoreForgeApp {
         if let Some(reader) = &mut self.reader {
             reader.show(ctx);
             if !reader.is_open() {
-                self.reader = None;
+                self.finish_reading();
             }
+        }
+    }
+
+    /// Close the reader, if a book is open in it, noting how far through the book it got.
+    fn finish_reading(&mut self) {
+        let finished = self.reader.take().and_then(|mut reader| reader.finish());
+        if let (Some((book, fraction)), LibraryState::Open(loaded)) = (finished, &mut self.library)
+        {
+            loaded.progress.insert(book, fraction);
         }
     }
 
