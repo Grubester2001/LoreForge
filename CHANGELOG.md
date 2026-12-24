@@ -454,6 +454,18 @@ All notable changes to LoreForge are recorded here. The format follows
   marks (Calibre's test) are read as CommonMark. Calibre turns LoreForge's EPUB and its own into
   the same paragraphs for books in every style. A 20 MB book converts in about 94 ms, its
   paragraphs and pages made on every core.
+- AZW3 books convert: `mobi::read_publication` reads a KF8 book (an AZW3, or the KF8 half of a
+  joint MOBI/KF8 file) into a `Publication`. Its Palm DOC compressed text is decompressed on every
+  core; pages are put together from the skeleton and fragment indexes, the table of contents
+  keeps its nesting from the NCX index, and the guide, cover, pictures, fonts (obfuscation undone,
+  then inflated), style sheets and SVG flows are kept. `kindle:pos`, `kindle:embed` and
+  `kindle:flow` links become ordinary links, giving the element a link leads to an id where it
+  has none, and KF8's `aid` attributes are dropped, all in one pass over each page. Books
+  protected by DRM are refused, and MOBI books without a KF8 part, and HUFF/CDIC compressed
+  text, are reported as unsupported. Calibre turns the EPUB LoreForge writes from each AZW3 and
+  joint MOBI Calibre makes from real books into the same paragraphs as the Kindle book itself.
+  A 20 MB AZW3 reads in about 24 ms. Damaged files give an error or a partial book, never a
+  crash, a hang or an outsized allocation.
 
 ### Changed
 

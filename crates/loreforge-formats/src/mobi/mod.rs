@@ -14,9 +14,14 @@
 //! failed write leaves the original intact. Books with DRM can be read but not changed.
 
 mod book;
+mod index;
+mod kf8;
+mod palmdoc;
 mod read;
 mod text;
 mod write;
+
+pub use kf8::{read_publication, read_publication_from};
 
 use std::path::Path;
 

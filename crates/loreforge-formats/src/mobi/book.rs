@@ -101,21 +101,7 @@ impl Database {
         header.resize(DATABASE_HEADER + 8 * count, 0);
         file.read_exact(&mut header[DATABASE_HEADER..])
             .map_err(|_| invalid("record list cut short"))?;
-        let offsets: Vec<u32> = header[DATABASE_HEADER..]
-            // Each 8-byte entry starts with the record's offset.
-            .as_chunks::<8>()
-            .0
-            .iter()
-            .map(|entry| u32::from_be_bytes([entry[0], entry[1], entry[2], entry[3]]))
-            .collect();
-        let ordered = offsets.windows(2).all(|pair| pair[0] <= pair[1]);
-        let inside = offsets.last().is_none_or(|&last| u64::from(last) <= length);
-        let after_list = offsets
-            .first()
-            .is_none_or(|&first| first as usize >= header.len());
-        if !ordered || !inside || !after_list {
-            return Err(invalid("record offsets out of order"));
-        }
+        let offsets = record_offsets(&header, length)?;
         Ok(Self {
             file,
             header,
@@ -157,6 +143,61 @@ impl Database {
         self.file.read_exact(&mut data)?;
         Ok(data)
     }
+}
+
+/// The record offsets in the record list of the database header `header` (78 bytes, then 8
+/// bytes per record), checked to be in order, after the list and within a file of `length`
+/// bytes.
+///
+/// # Errors
+///
+/// [`FormatError::Invalid`] if they are not.
+fn record_offsets(header: &[u8], length: u64) -> Result<Vec<u32>, FormatError> {
+    let offsets: Vec<u32> = header[DATABASE_HEADER.min(header.len())..]
+        // Each 8-byte entry starts with the record's offset.
+        .as_chunks::<8>()
+        .0
+        .iter()
+        .map(|entry| u32::from_be_bytes([entry[0], entry[1], entry[2], entry[3]]))
+        .collect();
+    let ordered = offsets.windows(2).all(|pair| pair[0] <= pair[1]);
+    let inside = offsets.last().is_none_or(|&last| u64::from(last) <= length);
+    let after_list = offsets
+        .first()
+        .is_none_or(|&first| first as usize >= header.len());
+    if !ordered || !inside || !after_list {
+        return Err(invalid("record offsets out of order"));
+    }
+    Ok(offsets)
+}
+
+/// The records of the MOBI book (`BOOKMOBI`) whose bytes are `bytes`, each a slice of them.
+///
+/// # Errors
+///
+/// [`FormatError::Invalid`] if `bytes` are not a MOBI book or its record list is damaged.
+pub(crate) fn records_of(bytes: &[u8]) -> Result<Vec<&[u8]>, FormatError> {
+    let header = bytes
+        .get(..DATABASE_HEADER)
+        .ok_or_else(|| invalid("too short for a Palm database header"))?;
+    if !header[60..68].eq_ignore_ascii_case(b"BOOKMOBI") {
+        return Err(invalid("not a MOBI book"));
+    }
+    let count = usize::from(u16::from_be_bytes([header[76], header[77]]));
+    let list = bytes
+        .get(..DATABASE_HEADER + 8 * count)
+        .ok_or_else(|| invalid("record list cut short"))?;
+    let offsets = record_offsets(list, bytes.len() as u64)?;
+    Ok(offsets
+        .iter()
+        .enumerate()
+        .map(|(index, &start)| {
+            let end = offsets
+                .get(index + 1)
+                .map_or(bytes.len(), |&next| next as usize);
+            &bytes[start as usize..end]
+        })
+        .collect())
 }
 
 /// An EXTH record: its type and content.

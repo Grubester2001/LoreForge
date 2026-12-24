@@ -5,13 +5,16 @@
 //! Each EPUB is read and written again by LoreForge; Calibre must then read the same metadata
 //! from the rebuilt book as from the original and turn both into the same plain text. Plain
 //! text books in each paragraph style (and Markdown) are converted to EPUB by LoreForge and by
-//! Calibre, and Calibre must turn both EPUBs into the same paragraphs.
+//! Calibre, and Calibre must turn both EPUBs into the same paragraphs. Real EPUBs converted by
+//! Calibre to AZW3 and to joint MOBI/KF8 are read by LoreForge and written as EPUB, and Calibre
+//! must turn that EPUB into the same paragraphs as the Kindle book.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use common::{calibre_reads, calibre_tool, files_below};
 use loreforge_formats::epub::{read_publication, write_publication};
+use loreforge_formats::mobi;
 use loreforge_formats::txt::{self, TextOptions};
 
 mod common;
@@ -19,17 +22,7 @@ mod common;
 /// The plain text Calibre's `ebook-convert` makes of the book at `path`.
 fn calibre_text(path: &Path) -> String {
     let text_path = path.with_extension("txt");
-    let output = Command::new(calibre_tool("ebook-convert"))
-        .arg(path)
-        .arg(&text_path)
-        .output()
-        .expect("ebook-convert runs");
-    assert!(
-        output.status.success(),
-        "ebook-convert failed on {}: {}",
-        path.display(),
-        String::from_utf8_lossy(&output.stderr)
-    );
+    calibre_convert(path, &text_path, &[]);
     std::fs::read_to_string(&text_path).expect("ebook-convert wrote text")
 }
 
@@ -62,6 +55,61 @@ fn rebuilt_real_epubs_read_and_convert_like_the_originals() {
             original.display()
         );
         checked += 1;
+    }
+    assert!(checked > 0, "no EPUBs below {}", source.display());
+}
+
+/// Convert the book at `source` to `target` with Calibre's `ebook-convert` and `options`.
+fn calibre_convert(source: &Path, target: &Path, options: &[&str]) {
+    let output = Command::new(calibre_tool("ebook-convert"))
+        .arg(source)
+        .arg(target)
+        .args(options)
+        .output()
+        .expect("ebook-convert runs");
+    assert!(
+        output.status.success(),
+        "ebook-convert failed on {}: {}",
+        source.display(),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+#[ignore = "needs Calibre and real books: set LOREFORGE_CALIBREDB and LOREFORGE_REAL_BOOKS"]
+fn kindle_books_convert_to_epubs_with_the_same_paragraphs() {
+    let source = PathBuf::from(
+        std::env::var_os("LOREFORGE_REAL_BOOKS").expect("LOREFORGE_REAL_BOOKS names a folder"),
+    );
+    let folder = tempfile::tempdir().expect("temp dir");
+    let mut checked = 0;
+    for (number, original) in files_below(&source, "epub").into_iter().enumerate() {
+        let copy = folder.path().join(format!("real{number}.epub"));
+        std::fs::copy(&original, &copy).expect("copy EPUB");
+        let kindle_books = [
+            (format!("kindle{number}.azw3"), &[][..]),
+            (
+                format!("joint{number}.mobi"),
+                &["--mobi-file-type", "both"][..],
+            ),
+        ];
+        for (name, options) in kindle_books {
+            let kindle = folder.path().join(name);
+            let rebuilt = kindle.with_extension("rebuilt.epub");
+            calibre_convert(&copy, &kindle, options);
+
+            let publication = mobi::read_publication(&kindle).expect("LoreForge reads the book");
+            write_publication(&publication, &rebuilt).expect("LoreForge writes the EPUB");
+
+            assert_eq!(
+                paragraphs_of(&calibre_text(&rebuilt)),
+                paragraphs_of(&calibre_text(&kindle)),
+                "text of {} via {}",
+                original.display(),
+                kindle.display()
+            );
+            checked += 1;
+        }
     }
     assert!(checked > 0, "no EPUBs below {}", source.display());
 }

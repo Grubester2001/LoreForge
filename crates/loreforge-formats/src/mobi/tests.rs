@@ -8,7 +8,7 @@ use crate::Series;
 
 // The builder shared with the Calibre comparison tests.
 #[path = "../../tests/common/mobi.rs"]
-mod builder;
+pub(super) mod builder;
 
 use builder::{MobiSpec, build_mobi};
 

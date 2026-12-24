@@ -360,6 +360,17 @@ fn mobi_benchmarks(criterion: &mut Criterion) {
     criterion.bench_function("mobi_read_cover_20mb", |bench| {
         bench.iter(|| mobi::read_cover(black_box(&path)));
     });
+
+    // About 20 MB of text: 1000 chapters of 110 paragraphs, spliced from skeletons and fragments.
+    let azw3_path = folder.path().join("book.azw3");
+    std::fs::write(
+        &azw3_path,
+        mobi_builder::build_kf8(1_000, 110, jpeg(600, 800)),
+    )
+    .expect("write AZW3");
+    criterion.bench_function("azw3_read_publication_20mb", |bench| {
+        bench.iter(|| mobi::read_publication(black_box(&azw3_path)));
+    });
 }
 
 fn comic_benchmarks(criterion: &mut Criterion) {
