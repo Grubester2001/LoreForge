@@ -146,8 +146,9 @@ out again, then check that Calibre reads the same metadata from the rebuilt book
 original and that `ebook-convert` turns both into the same text. They also convert plain text
 books in each paragraph style, and in Markdown, to EPUB with LoreForge and with Calibre, and
 check that Calibre turns both EPUBs into the same paragraphs. Finally they have Calibre make an
-AZW3, a joint MOBI/KF8 file and an old MOBI 6 file from each EPUB, convert those to EPUB with
-LoreForge, and check that Calibre turns each EPUB into the same paragraphs as the Kindle book:
+AZW3, a joint MOBI/KF8 file, an old MOBI 6 file and HTML from each EPUB, convert those to EPUB
+with LoreForge, and check that Calibre turns each EPUB into the same paragraphs as the book it
+came from:
 
 ```sh
 LOREFORGE_CALIBREDB="C:/Program Files/Calibre2/calibredb.exe" \
@@ -171,7 +172,7 @@ LOREFORGE_CALIBREDB="C:/Program Files/Calibre2/calibredb.exe" \
 | Path | Contents |
 | --- | --- |
 | `crates/loreforge-core` | Shared library: Calibre library access, sort rules, logging |
-| `crates/loreforge-formats` | Metadata embedded in book files (EPUB, PDF, MOBI/AZW3, CBZ/CBR/CB7, FB2, DOCX, TXT/TXTZ, HTML/HTMLZ), the reader's page layout, and the conversion pipeline (its intermediate form, EPUB output, and EPUB, TXT/Markdown, AZW3 and MOBI input) |
+| `crates/loreforge-formats` | Metadata embedded in book files (EPUB, PDF, MOBI/AZW3, CBZ/CBR/CB7, FB2, DOCX, TXT/TXTZ, HTML/HTMLZ), the reader's page layout, and the conversion pipeline (its intermediate form, EPUB output, and EPUB, TXT/Markdown, AZW3, MOBI and HTML input) |
 | `crates/loreforge-sources` | Metadata and cover download (Google Books, Open Library) through pluggable sources |
 | `apps/loreforge-gui` | Desktop app (`egui`/`eframe`), builds the `loreforge` executable |
 | `assets/icons` | App icon: multi-size `.ico` (embedded in the Windows exe) and 256 px PNG |

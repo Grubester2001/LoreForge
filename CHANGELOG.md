@@ -477,8 +477,23 @@ All notable changes to LoreForge are recorded here. The format follows
   core. Calibre turns the EPUB LoreForge writes from each MOBI 6 book Calibre makes from real
   books into the same paragraphs as the MOBI book. A 20 MB MOBI 6 book with HUFF/CDIC text reads
   in about 30 ms; damaged files give an error or a partial book, never a crash or a hang.
+- HTML books convert: `html::read_publication` reads an HTML document and the documents it
+  links to, up to five levels deep, into a `Publication`, in the depth-first order Calibre
+  gives them (a document one level further is kept, outside the spine). Pictures, style sheets,
+  the files style sheets import or name with `url()`, and other linked files are gathered;
+  files keep their folders relative to the one that holds them all, and a link spelled unlike
+  its file (other letter case, say) is rewritten. Each document becomes well-formed XHTML with
+  its title, style sheets, `<style>` blocks and body attributes kept, scripts dropped and
+  `<a name>` anchors given ids, through the tag soup converter MOBI 6 reading now shares.
+  Documents are read and converted on every core, and a page's links are looked up on every
+  core too. Calibre turns the EPUB LoreForge writes from HTML Calibre makes of real books into
+  the same paragraphs as the HTML. A 20 MB book of 200 linked chapters reads in about 34 ms.
+  The table of contents is left to structure detection, which is still to come.
 
 ### Changed
+- XML escaping finds the characters to escape with `memchr`, many bytes at a time, when the
+  text has no control characters to drop, which makes every conversion's pages faster to
+  write.
 
 - PDF covers of pages more than 65,532 pixels long are shrunk to that length: the rasterizer
   panics when drawing at the edge of a 65,535-pixel picture.

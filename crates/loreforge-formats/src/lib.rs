@@ -30,6 +30,7 @@ pub mod extz;
 pub mod fb2;
 pub mod html;
 pub mod import;
+mod markup;
 mod metadata;
 pub mod mobi;
 pub mod opf;

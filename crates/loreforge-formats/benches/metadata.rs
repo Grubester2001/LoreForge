@@ -636,6 +636,37 @@ fn text_benchmarks(criterion: &mut Criterion) {
         bench.iter(|| html::read_metadata(black_box(&html_path)));
     });
 
+    // About 20 MB of HTML in 200 linked chapters of tag soup (paragraphs left open), a style
+    // sheet and a picture.
+    let site = folder.path().join("site");
+    std::fs::create_dir_all(site.join("text")).expect("make the site");
+    std::fs::write(site.join("style.css"), "p { margin: 0 }").expect("write CSS");
+    std::fs::write(site.join("pic.jpg"), jpeg(600, 800)).expect("write picture");
+    let mut index = String::from("<html><head><title>Dune</title></head><body><ul>");
+    let paragraph = "<p class=text>The keeper climbed the stairs at dusk and trimmed the wick, \
+        as every keeper before him had done, while the sea beat on the rocks below &amp; the \
+        gulls settled on the gallery rail.\n";
+    for chapter in 0..200 {
+        write!(
+            index,
+            "<li><a href=\"text/ch{chapter}.html\">Chapter {chapter}</a>"
+        )
+        .expect("writing to a String cannot fail");
+        let mut html = format!(
+            "<html><head><title>Chapter {chapter}</title><link rel=stylesheet \
+             href=../style.css></head><body><h1>Chapter {chapter}</h1><img src=../pic.jpg>"
+        );
+        for _ in 0..560 {
+            html.push_str(paragraph);
+        }
+        std::fs::write(site.join(format!("text/ch{chapter}.html")), html).expect("write chapter");
+    }
+    std::fs::write(site.join("index.html"), index).expect("write index");
+    let index_path = site.join("index.html");
+    criterion.bench_function("html_read_publication_20mb", |bench| {
+        bench.iter(|| html::read_publication(black_box(&index_path)));
+    });
+
     let archive_path = folder.path().join("book.txtz");
     let mut writer = ZipWriter::new(std::fs::File::create(&archive_path).expect("create TXTZ"));
     let stored = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);

@@ -110,12 +110,19 @@ pub(crate) const XHTML_END: &str = "</body>\n</html>\n";
 
 /// Start an XHTML page titled `title` in `out`: everything up to and including `<body>`.
 pub(crate) fn push_xhtml_start(out: &mut String, title: &str) {
+    push_xhtml_head(out, title);
+    out.push_str("</head>\n<body>\n");
+}
+
+/// Start an XHTML page titled `title` in `out`, up to and including its `<title>`; the rest of
+/// the head follows.
+pub(crate) fn push_xhtml_head(out: &mut String, title: &str) {
     out.push_str(
         "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<html \
          xmlns=\"http://www.w3.org/1999/xhtml\">\n<head>\n<title>",
     );
     crate::xml::push_text(out, title);
-    out.push_str("</title>\n</head>\n<body>\n");
+    out.push_str("</title>\n");
 }
 
 /// The media type of a file named `path`, guessed from its extension, for manifest items that

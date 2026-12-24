@@ -26,10 +26,10 @@ use super::input::{
     Edit, FIRST_RESOURCE, Resources, apply_edits, calibre_uuid, collapsed, cover, element_start,
     existing_id, id_edits, page_path, resources, spine_of, toc_links,
 };
-use super::markup::push_body_xhtml;
 use super::palmdoc::text_of;
 use super::text::Codec;
 use crate::convert::{GuideReference, Publication, Resource, TocLink, XHTML_END, push_xhtml_start};
+use crate::markup::{Dialect, convert};
 use crate::{FormatError, ReadContext};
 
 /// Where record 0 holds the table of contents index's record number.
@@ -410,7 +410,7 @@ impl Page<'_> {
         // Room for the markup and some escapes, so the page is rarely moved as it grows.
         let mut page = String::with_capacity(html.len() + html.len() / 8 + 256);
         push_xhtml_start(&mut page, self.title);
-        push_body_xhtml(&mut page, &html);
+        convert(&mut page, &html, Dialect::Mobi);
         page.push('\n');
         page.push_str(XHTML_END);
         Resource {

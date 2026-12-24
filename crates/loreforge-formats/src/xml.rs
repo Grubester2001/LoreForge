@@ -15,6 +15,27 @@ pub(crate) fn push_attribute(out: &mut String, value: &str) {
 }
 
 fn push_escaped(out: &mut String, text: &str, attribute: bool) {
+    let bytes = text.as_bytes();
+    // Element content with no control characters to drop (the usual case) needs only `&`, `<`
+    // and `>` escaped, which `memchr3` finds many bytes at a time. The check for controls has no
+    // early exit, so the compiler can test many bytes at once too.
+    let has_controls = bytes.iter().fold(false, |found, &byte| {
+        found | (byte < b' ' && !matches!(byte, b'\t' | b'\n' | b'\r'))
+    });
+    if !attribute && !has_controls {
+        let mut unwritten = 0;
+        for at in memchr::memchr3_iter(b'&', b'<', b'>', bytes) {
+            out.push_str(&text[unwritten..at]);
+            out.push_str(match bytes[at] {
+                b'&' => "&amp;",
+                b'<' => "&lt;",
+                _ => "&gt;",
+            });
+            unwritten = at + 1;
+        }
+        out.push_str(&text[unwritten..]);
+        return;
+    }
     let mut unwritten = 0;
     // Every character that needs escaping is ASCII, and in UTF-8 no byte of a longer character
     // is below 0x80, so scanning bytes finds them and every offset found is a character boundary.

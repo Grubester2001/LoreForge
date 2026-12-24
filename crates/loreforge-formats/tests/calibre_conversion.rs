@@ -7,15 +7,17 @@
 //! text books in each paragraph style (and Markdown) are converted to EPUB by LoreForge and by
 //! Calibre, and Calibre must turn both EPUBs into the same paragraphs. Real EPUBs converted by
 //! Calibre to AZW3, to joint MOBI/KF8 and to old MOBI 6 are read by LoreForge and written as
-//! EPUB, and Calibre must turn that EPUB into the same paragraphs as the Kindle book.
+//! EPUB, and Calibre must turn that EPUB into the same paragraphs as the Kindle book. Real
+//! EPUBs Calibre turns into HTML (an HTMLZ archive, unpacked) are read by LoreForge and written
+//! as EPUB, and Calibre must turn that EPUB into the same paragraphs as the HTML.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use common::{calibre_reads, calibre_tool, files_below};
 use loreforge_formats::epub::{read_publication, write_publication};
-use loreforge_formats::mobi;
 use loreforge_formats::txt::{self, TextOptions};
+use loreforge_formats::{html, mobi};
 
 mod common;
 
@@ -197,6 +199,42 @@ fn text_books() -> Vec<(&'static str, String)> {
         ("chapters", chapters),
         ("markdown", markdown),
     ]
+}
+
+#[test]
+#[ignore = "needs Calibre and real books: set LOREFORGE_CALIBREDB and LOREFORGE_REAL_BOOKS"]
+fn html_books_convert_to_epubs_with_the_same_paragraphs() {
+    let source = PathBuf::from(
+        std::env::var_os("LOREFORGE_REAL_BOOKS").expect("LOREFORGE_REAL_BOOKS names a folder"),
+    );
+    let folder = tempfile::tempdir().expect("temp dir");
+    let mut checked = 0;
+    for (number, original) in files_below(&source, "epub").into_iter().enumerate() {
+        let copy = folder.path().join(format!("real{number}.epub"));
+        std::fs::copy(&original, &copy).expect("copy EPUB");
+        let htmlz = folder.path().join(format!("real{number}.htmlz"));
+        calibre_convert(&copy, &htmlz, &[]);
+        let site = folder.path().join(format!("site{number}"));
+        let archive = std::fs::File::open(&htmlz).expect("open HTMLZ");
+        zip::ZipArchive::new(archive)
+            .expect("read HTMLZ")
+            .extract(&site)
+            .expect("unpack HTMLZ");
+        let index = site.join("index.html");
+        let rebuilt = folder.path().join(format!("rebuilt{number}.epub"));
+
+        let publication = html::read_publication(&index).expect("LoreForge reads the HTML");
+        write_publication(&publication, &rebuilt).expect("LoreForge writes the EPUB");
+
+        assert_eq!(
+            paragraphs_of(&calibre_text(&rebuilt)),
+            paragraphs_of(&calibre_text(&index)),
+            "text of {} as HTML",
+            original.display()
+        );
+        checked += 1;
+    }
+    assert!(checked > 0, "no EPUBs below {}", source.display());
 }
 
 #[test]

@@ -18,7 +18,6 @@ mod huffcdic;
 mod index;
 mod input;
 mod kf8;
-mod markup;
 mod mobi6;
 mod palmdoc;
 mod read;

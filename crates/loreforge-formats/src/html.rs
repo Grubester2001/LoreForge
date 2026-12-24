@@ -28,6 +28,10 @@ use crate::values::{calibre_rating, collapse, language_code, split_authors};
 use crate::{BookMetadata, FormatError, ReadContext, Series};
 use loreforge_core::dates::parse_date;
 
+mod input;
+
+pub use input::{read_publication, read_publication_with};
+
 /// How many characters Calibre reads.
 const MAX_CHARS: usize = 150_000;
 /// Enough bytes for [`MAX_CHARS`] characters in any encoding, and a byte-order mark.
