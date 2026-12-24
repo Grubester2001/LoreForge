@@ -461,11 +461,22 @@ All notable changes to LoreForge are recorded here. The format follows
   then inflated), style sheets and SVG flows are kept. `kindle:pos`, `kindle:embed` and
   `kindle:flow` links become ordinary links, giving the element a link leads to an id where it
   has none, and KF8's `aid` attributes are dropped, all in one pass over each page. Books
-  protected by DRM are refused, and MOBI books without a KF8 part, and HUFF/CDIC compressed
-  text, are reported as unsupported. Calibre turns the EPUB LoreForge writes from each AZW3 and
+  protected by DRM are refused. Calibre turns the EPUB LoreForge writes from each AZW3 and
   joint MOBI Calibre makes from real books into the same paragraphs as the Kindle book itself.
   A 20 MB AZW3 reads in about 24 ms. Damaged files give an error or a partial book, never a
   crash, a hang or an outsized allocation.
+- Older MOBI books convert: `mobi::read_publication` also reads MOBI 6 books (those without a
+  KF8 part). The text is split into pages at its page breaks (pages with nothing to show merge
+  into the one before), `filepos` links and the guide's positions become links to `fileposN`
+  ids (Calibre's names), `recindex` pictures become ordinary images, and the Mobipocket markup
+  is made well-formed XHTML: unquoted attributes and unclosed paragraphs repaired, `mbp:` markup
+  dropped, and `height`, `width`, `align` and `<font>` turned into styles as Calibre turns them.
+  The table of contents comes from the NCX index, or from the contents page the guide names.
+  HUFF/CDIC compressed text, which Amazon's own tools write, is now decompressed too, for KF8
+  books as well, with the dictionary expanded once so every record decompresses on its own
+  core. Calibre turns the EPUB LoreForge writes from each MOBI 6 book Calibre makes from real
+  books into the same paragraphs as the MOBI book. A 20 MB MOBI 6 book with HUFF/CDIC text reads
+  in about 30 ms; damaged files give an error or a partial book, never a crash or a hang.
 
 ### Changed
 

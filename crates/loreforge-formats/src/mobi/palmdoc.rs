@@ -1,5 +1,5 @@
 //! The text of a MOBI book: its text records with their trailing entries removed, each
-//! decompressed (Palm DOC compression, or none), joined in order.
+//! decompressed (Palm DOC or HUFF/CDIC compression, or none), joined in order.
 //!
 //! Palm DOC compression is a simple LZ77: a byte 1 to 8 copies that many literal bytes, 9 to
 //! 0x7F (and 0) is itself, 0x80 to 0xBF starts a two-byte back-reference (11 bits of distance,
@@ -7,43 +7,106 @@
 
 use rayon::prelude::*;
 
+use super::book::read_u32;
+use super::huffcdic::HuffCdic;
 use crate::FormatError;
 
 /// The compression code of records stored as they are.
-pub(super) const NO_COMPRESSION: u16 = 1;
+const NO_COMPRESSION: u16 = 1;
 /// The compression code of Palm DOC compression.
-pub(super) const PALM_DOC: u16 = 2;
+const PALM_DOC: u16 = 2;
 /// The compression code of HUFF/CDIC compression, which Amazon's own tools use.
-pub(super) const HUFF_CDIC: u16 = 17480;
+const HUFF_CDIC: u16 = 17480;
+/// Where a header record holds the number of the `HUFF` record (u32).
+const HUFF_RECORD: usize = 0x70;
+/// Where a header record holds how many `HUFF` and `CDIC` records there are (u32).
+const HUFF_RECORD_COUNT: usize = 0x74;
+/// Where a header record holds the extra data flags (u16), when the MOBI header is long enough.
+const EXTRA_FLAGS: usize = 0xF2;
+/// The shortest MOBI header that holds the extra data flags.
+const FLAGS_HEADER_LENGTH: usize = 0xE4;
 /// The most text a record is given room for once decompressed: MOBI text records hold 4096
 /// bytes, and twice that leaves room for a producer that overfills them.
 const MAX_RECORD_TEXT: usize = 8192;
 /// The most Palm DOC expands data: a two-byte back-reference gives up to 10 bytes.
 const MAX_EXPANSION: usize = 5;
 
-/// The text of a book whose text records are `records`, compressed with `compression`, with the
-/// trailing entries `extra_flags` describes; at most `length` bytes, the length the header gives.
-/// The records are decompressed on every core.
+/// How a book's text records are compressed.
+#[derive(Debug, Clone, Copy)]
+enum Compression<'a> {
+    /// Stored as they are.
+    None,
+    /// Palm DOC.
+    PalmDoc,
+    /// HUFF/CDIC, with its decompressor.
+    HuffCdic(&'a HuffCdic<'a>),
+}
+
+/// The big-endian `u16` at `offset` in `data`.
+fn read_u16(data: &[u8], offset: usize) -> Option<u16> {
+    data.get(offset..offset + 2)
+        .map(|bytes| u16::from_be_bytes([bytes[0], bytes[1]]))
+}
+
+/// The text of the book whose header record is record `base` of `records` (record 0, or a joint
+/// file's KF8 header), as its Palm DOC and MOBI headers describe it; the header's record numbers
+/// count from `base`.
 ///
 /// # Errors
 ///
-/// [`FormatError::Unsupported`] for HUFF/CDIC or an unknown compression.
-pub(super) fn book_text(
+/// [`FormatError::Invalid`] if the header or the text records it names are missing, or the
+/// HUFF/CDIC dictionary is damaged, and [`FormatError::Unsupported`] for an unknown compression.
+pub(super) fn text_of(records: &[&[u8]], base: usize) -> Result<Vec<u8>, FormatError> {
+    let damaged = || FormatError::Invalid {
+        format: "MOBI",
+        reason: "the book's text records are missing",
+    };
+    let header = *records.get(base).ok_or_else(damaged)?;
+    let code = read_u16(header, 0).ok_or_else(damaged)?;
+    let length = read_u32(header, 4).ok_or_else(damaged)? as usize;
+    let count = usize::from(read_u16(header, 8).ok_or_else(damaged)?);
+    let mobi_length = read_u32(header, 20).unwrap_or(0) as usize;
+    // The flags exist only in MOBI headers long enough to hold them.
+    let flags = if mobi_length >= FLAGS_HEADER_LENGTH {
+        read_u16(header, EXTRA_FLAGS).unwrap_or(0)
+    } else {
+        0
+    };
+    let text_records = records
+        .get(base + 1..base + 1 + count)
+        .ok_or_else(damaged)?;
+    let huff;
+    let compression = match code {
+        NO_COMPRESSION => Compression::None,
+        PALM_DOC => Compression::PalmDoc,
+        HUFF_CDIC => {
+            let first = read_u32(header, HUFF_RECORD).ok_or_else(damaged)? as usize;
+            let number = read_u32(header, HUFF_RECORD_COUNT).ok_or_else(damaged)? as usize;
+            let dictionary = records
+                .get(base.saturating_add(first)..)
+                .unwrap_or_default();
+            huff = HuffCdic::new(&dictionary[..number.min(dictionary.len())])?;
+            Compression::HuffCdic(&huff)
+        }
+        _ => {
+            return Err(FormatError::Unsupported {
+                format: "MOBI",
+                reason: "an unknown text compression",
+            });
+        }
+    };
+    Ok(book_text(text_records, compression, flags, length))
+}
+
+/// The text of a book whose text records are `records`, compressed with `compression`, with the
+/// trailing entries `extra_flags` describes; at most `length` bytes, the length the header gives.
+/// The records are decompressed on every core.
+fn book_text(
     records: &[&[u8]],
-    compression: u16,
+    compression: Compression<'_>,
     extra_flags: u16,
     length: usize,
-) -> Result<Vec<u8>, FormatError> {
-    if !matches!(compression, NO_COMPRESSION | PALM_DOC) {
-        return Err(FormatError::Unsupported {
-            format: "MOBI",
-            reason: if compression == HUFF_CDIC {
-                "HUFF/CDIC compressed text"
-            } else {
-                "an unknown text compression"
-            },
-        });
-    }
+) -> Vec<u8> {
     let texts: Vec<&[u8]> = records
         .iter()
         .map(|record| without_trailing_entries(record, extra_flags))
@@ -51,14 +114,13 @@ pub(super) fn book_text(
     // Each record gets a slot as long as its text could be, all in one buffer, so the records
     // are decompressed on every core straight into place and the whole text is never copied to
     // a second buffer (with 20 MB books, filling fresh memory costs more than decompressing).
-    let room = |data: &[u8]| {
-        if compression == PALM_DOC {
-            data.len()
-                .saturating_mul(MAX_EXPANSION)
-                .min(MAX_RECORD_TEXT)
-        } else {
-            data.len()
-        }
+    let room = |data: &[u8]| match compression {
+        Compression::None => data.len(),
+        Compression::PalmDoc => data
+            .len()
+            .saturating_mul(MAX_EXPANSION)
+            .min(MAX_RECORD_TEXT),
+        Compression::HuffCdic(_) => MAX_RECORD_TEXT,
     };
     let mut text = vec![0; texts.iter().map(|data| room(data)).sum()];
     let mut slots = Vec::with_capacity(texts.len());
@@ -72,13 +134,13 @@ pub(super) fn book_text(
     let sizes: Vec<usize> = slots
         .into_par_iter()
         .zip(texts.par_iter())
-        .map(|(slot, data)| {
-            if compression == PALM_DOC {
-                decompress_into(data, slot)
-            } else {
+        .map(|(slot, data)| match compression {
+            Compression::None => {
                 slot.copy_from_slice(data);
                 data.len()
             }
+            Compression::PalmDoc => decompress_into(data, slot),
+            Compression::HuffCdic(huff) => huff.decompress_into(data, slot),
         })
         .collect();
     // Close the gaps the slots left, moving the text within the buffer.
@@ -90,14 +152,14 @@ pub(super) fn book_text(
         start += room(data);
     }
     text.truncate(end.min(length));
-    Ok(text)
+    text
 }
 
 /// `record` without the trailing entries the header's extra data flags (`flags`) say every text
 /// record ends with: one entry, sized by a backward variable-width integer, per flag bit above
 /// the lowest; then, if the lowest bit is set, the bytes of a character cut off at the record's
 /// end.
-pub(super) fn without_trailing_entries(record: &[u8], flags: u16) -> &[u8] {
+fn without_trailing_entries(record: &[u8], flags: u16) -> &[u8] {
     let mut end = record.len();
     for bit in 1..16 {
         if flags & (1 << bit) != 0 {
@@ -238,15 +300,39 @@ mod tests {
     }
 
     #[test]
-    fn records_join_in_order_up_to_the_text_length() -> Result<(), FormatError> {
+    fn records_join_in_order_up_to_the_text_length() {
         let records: [&[u8]; 2] = [b"Hello, ", b"world!!"];
 
-        let text = book_text(&records, NO_COMPRESSION, 0, 13)?;
+        let text = book_text(&records, Compression::None, 0, 13);
 
         assert_eq!(text, b"Hello, world!");
+    }
+
+    /// A header record for `count` text records holding `length` bytes compressed with `code`.
+    fn header(code: u16, length: u32, count: u16) -> Vec<u8> {
+        let mut header = vec![0; 16];
+        header[0..2].copy_from_slice(&code.to_be_bytes());
+        header[4..8].copy_from_slice(&length.to_be_bytes());
+        header[8..10].copy_from_slice(&count.to_be_bytes());
+        header
+    }
+
+    #[test]
+    fn headers_name_the_compression_and_the_text_records() -> Result<(), FormatError> {
+        let stored = header(NO_COMPRESSION, 5, 1);
+        let unknown = header(99, 5, 1);
+        let missing = header(NO_COMPRESSION, 5, 2);
+
+        assert_eq!(text_of(&[&stored, b"hello"], 0)?, b"hello");
+        // The KF8 header of a joint file counts its records from itself.
+        assert_eq!(text_of(&[b"MOBI 6", &stored, b"hello"], 1)?, b"hello");
         assert!(matches!(
-            book_text(&records, HUFF_CDIC, 0, 13),
+            text_of(&[&unknown, b"hello"], 0),
             Err(FormatError::Unsupported { .. })
+        ));
+        assert!(matches!(
+            text_of(&[&missing, b"hello"], 0),
+            Err(FormatError::Invalid { .. })
         ));
         Ok(())
     }

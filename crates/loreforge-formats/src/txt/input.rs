@@ -8,9 +8,8 @@ use std::path::Path;
 use rayon::prelude::*;
 
 use super::markup::{Block, looks_like_markdown, markdown_blocks, paragraph_blocks};
-use crate::convert::{Publication, Resource, SpineItem, TocLink};
+use crate::convert::{Publication, Resource, SpineItem, TocLink, XHTML_END, push_xhtml_start};
 use crate::html::decode_plain;
-use crate::xml::push_text;
 use crate::{BookMetadata, FormatError};
 
 /// The most XHTML a page holds before the next block starts a new one, in bytes; readers lay
@@ -335,12 +334,7 @@ fn assemble(metadata: BookMetadata, blocks: Vec<Block>) -> Publication {
 fn xhtml_page(path: String, title: &str, blocks: Vec<Block>) -> (Resource, Vec<TocLink>) {
     let body_bytes: usize = blocks.iter().map(|block| block.html.len() + 1).sum();
     let mut page = String::with_capacity(body_bytes + 256);
-    page.push_str(
-        "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<html \
-         xmlns=\"http://www.w3.org/1999/xhtml\">\n<head>\n<title>",
-    );
-    push_text(&mut page, title);
-    page.push_str("</title>\n</head>\n<body>\n");
+    push_xhtml_start(&mut page, title);
     let mut links = Vec::new();
     for block in blocks {
         page.push_str(&block.html);
@@ -354,7 +348,7 @@ fn xhtml_page(path: String, title: &str, blocks: Vec<Block>) -> (Resource, Vec<T
             });
         }
     }
-    page.push_str("</body>\n</html>\n");
+    page.push_str(XHTML_END);
     let resource = Resource {
         path,
         media_type: "application/xhtml+xml".to_owned(),

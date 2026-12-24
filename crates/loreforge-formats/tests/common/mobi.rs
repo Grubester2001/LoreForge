@@ -7,6 +7,8 @@
 // Each test binary that includes this file uses only some of its builders.
 #![allow(dead_code)]
 
+use std::fmt::Write as _;
+
 /// What to put in a test MOBI file.
 #[derive(Debug, Clone)]
 pub struct MobiSpec {
@@ -350,4 +352,193 @@ pub fn build_kf8(chapters: usize, paragraphs: usize, image: Vec<u8>) -> Vec<u8> 
     records.push(titles);
     records.push(fdst_record);
     palm_database(&records)
+}
+
+/// The words of the test HUFF/CDIC dictionary, phrases 0 to 15: phrases 0, 1, 3 and 4 are
+/// compressed (as single-byte codes), phrase 2 is compressed as phrases 0 and 1 (a nested
+/// phrase), and the rest are literal. Phrases 16 to 270 are the single bytes 0 to 254.
+const HUFF_WORDS: [&str; 16] = [
+    "the ",
+    "keeper",
+    "the keeper",
+    " of ",
+    "light",
+    "sea",
+    "ship",
+    "night",
+    "storm",
+    "rock",
+    "gull",
+    "wick",
+    "stair",
+    "dusk",
+    "dawn",
+    "wave",
+];
+
+/// The code for byte `byte` in the test dictionary: one byte, `254 - byte`.
+fn huff_byte_code(byte: u8) -> u8 {
+    assert!(byte < 255, "the test dictionary has no phrase for byte 255");
+    254 - byte
+}
+
+/// The code for word `word` (0 to 15) in the test dictionary: two bytes, `0xFF00 + 15 - word`.
+fn huff_word_code(word: usize) -> [u8; 2] {
+    [0xFF, (15 - word) as u8]
+}
+
+/// The `HUFF` record and two `CDIC` records (256 phrases, then 15) of the test dictionary
+/// [`HUFF_WORDS`] describes. A first byte below 0xFF is a whole 8-bit code naming phrase
+/// `270 - byte`; 0xFF starts a 16-bit code `0xFF00 + j` naming phrase `15 - j`.
+pub fn huff_cdic() -> Vec<Vec<u8>> {
+    let mut huff = b"HUFF".to_vec();
+    for value in [24_u32, 24, 24 + 1024, 0, 0] {
+        huff.extend_from_slice(&value.to_be_bytes());
+    }
+    // By first byte: length 8, decided, the largest phrase number 270 as the largest code;
+    // 0xFF only says "at least 8 bits".
+    for byte in 0..=255_u32 {
+        let value: u32 = if byte == 0xFF {
+            8
+        } else {
+            8 | 0x80 | (270 << 8)
+        };
+        huff.extend_from_slice(&value.to_be_bytes());
+    }
+    // By length: no codes of 1 to 15 bits start with 0xFF (their smallest code is out of
+    // reach), 16-bit codes run from 0xFF00 to 0xFF0F, and there are no longer codes.
+    for length in 1..=32_u32 {
+        let (smallest, largest): (u32, u32) = match length {
+            16 => (0xFF00, 0xFF0F),
+            _ if length < 16 => (1 << length, 0),
+            _ => (u32::MAX, 0),
+        };
+        huff.extend_from_slice(&smallest.to_be_bytes());
+        huff.extend_from_slice(&largest.to_be_bytes());
+    }
+    let mut phrases: Vec<(Vec<u8>, bool)> = HUFF_WORDS
+        .iter()
+        .enumerate()
+        .map(|(number, word)| match number {
+            0 | 1 | 3 | 4 => (word.bytes().map(huff_byte_code).collect(), false),
+            2 => ([huff_word_code(0), huff_word_code(1)].concat(), false),
+            _ => (word.as_bytes().to_vec(), true),
+        })
+        .collect();
+    phrases.extend((0..=254_u8).map(|byte| (vec![byte], true)));
+    let total = phrases.len() as u32;
+    let mut records = vec![huff];
+    for chunk in phrases.chunks(256) {
+        let mut cdic = b"CDIC".to_vec();
+        for value in [16, total, 8] {
+            cdic.extend_from_slice(&value.to_be_bytes());
+        }
+        let mut data = Vec::new();
+        let mut offsets = Vec::with_capacity(chunk.len());
+        for (bytes, literal) in chunk {
+            offsets.push((2 * chunk.len() + data.len()) as u16);
+            let size = bytes.len() as u16 | if *literal { 0x8000 } else { 0 };
+            data.extend_from_slice(&size.to_be_bytes());
+            data.extend_from_slice(bytes);
+        }
+        cdic.extend(offsets.iter().flat_map(|offset| offset.to_be_bytes()));
+        cdic.extend_from_slice(&data);
+        records.push(cdic);
+    }
+    records
+}
+
+/// `text` compressed with the test dictionary [`huff_cdic`] makes: the longest word that matches
+/// at each place, else the byte.
+pub fn huff_compress(text: &[u8]) -> Vec<u8> {
+    let mut data = Vec::with_capacity(text.len());
+    let mut at = 0;
+    while at < text.len() {
+        let word = HUFF_WORDS
+            .iter()
+            .enumerate()
+            .filter(|(_, word)| text[at..].starts_with(word.as_bytes()))
+            .max_by_key(|(_, word)| word.len());
+        if let Some((number, word)) = word {
+            data.extend_from_slice(&huff_word_code(number));
+            at += word.len();
+        } else {
+            data.push(huff_byte_code(text[at]));
+            at += 1;
+        }
+    }
+    data
+}
+
+/// A MOBI book without a KF8 part (MOBI 6) titled "Test Book" by Ann Lee, whose text is `html`
+/// (in records of 4096 bytes, HUFF/CDIC compressed if `huff`, else stored) and whose image
+/// records are `images`; EXTH 201 names the first image as the cover.
+pub fn build_mobi6(html: &[u8], images: &[Vec<u8>], huff: bool) -> Vec<u8> {
+    let chunks: Vec<&[u8]> = html.chunks(4096).collect();
+    let spec = MobiSpec {
+        exth: Some(vec![
+            (100, b"Ann Lee".to_vec()),
+            (201, 0_u32.to_be_bytes().to_vec()),
+        ]),
+        text_records: chunks.len(),
+        images: images.to_vec(),
+        ..MobiSpec::default()
+    };
+    let mut header = header_record(&spec, 6, spec.exth.as_deref());
+    let put = |record: &mut Vec<u8>, offset: usize, value: u32| {
+        record[offset..offset + 4].copy_from_slice(&value.to_be_bytes());
+    };
+    put(&mut header, 4, html.len() as u32);
+    put(&mut header, 0xf4, u32::MAX);
+    let mut records = vec![header];
+    if huff {
+        records[0][0..2].copy_from_slice(&17480_u16.to_be_bytes());
+        records.extend(chunks.iter().map(|chunk| huff_compress(chunk)));
+        records.extend(images.iter().cloned());
+        let dictionary = huff_cdic();
+        let first = records.len() as u32;
+        put(&mut records[0], 0x70, first);
+        put(&mut records[0], 0x74, dictionary.len() as u32);
+        records.extend(dictionary);
+    } else {
+        records.extend(chunks.iter().map(|chunk| chunk.to_vec()));
+        records.extend(images.iter().cloned());
+    }
+    palm_database(&records)
+}
+
+/// The text of a MOBI 6 book of `chapters` chapters of `paragraphs` paragraphs, each on its own
+/// page with a picture (resource record 1), the first linking to the last; then a contents page
+/// the guide names, linking to each chapter. Paragraphs are left open, as Mobipocket's markup
+/// allows, and the text is ASCII.
+pub fn mobi6_html(chapters: usize, paragraphs: usize) -> String {
+    const PARAGRAPH: &str = "<p height=\"1em\" width=\"1.5em\">the keeper of the light \
+        climbed the stair at dusk and trimmed the wick, as the sea beat on the rock.";
+    // Positions are written as ten digits, so filling them in keeps every offset.
+    let mut html = String::from(
+        "<html><head><guide><reference type=\"toc\" title=\"Contents\" \
+         filepos=TTTTTTTTTT /></guide></head><body>",
+    );
+    let mut starts = Vec::with_capacity(chapters);
+    for chapter in 0..chapters {
+        starts.push(html.len());
+        write!(html, "<h2>Chapter {chapter}</h2>").expect("writing to a String cannot fail");
+        for _ in 0..paragraphs {
+            html.push_str(PARAGRAPH);
+        }
+        if chapter == 0 {
+            html.push_str("<p>See <a filepos=LLLLLLLLLL>the last</a>.");
+        }
+        html.push_str("<p><img recindex=\"00001\" align=\"middle\"><mbp:pagebreak/>");
+    }
+    let contents = html.len();
+    html.push_str("<p align=center><b>Contents</b>");
+    for (chapter, start) in starts.iter().enumerate() {
+        write!(html, "<p><a filepos={start:010}>Chapter {chapter}</a>")
+            .expect("writing to a String cannot fail");
+    }
+    html.push_str("</body></html>");
+    let last = starts.last().copied().unwrap_or(0);
+    html.replace("TTTTTTTTTT", &format!("{contents:010}"))
+        .replace("LLLLLLLLLL", &format!("{last:010}"))
 }

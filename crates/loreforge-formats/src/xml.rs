@@ -16,21 +16,23 @@ pub(crate) fn push_attribute(out: &mut String, value: &str) {
 
 fn push_escaped(out: &mut String, text: &str, attribute: bool) {
     let mut unwritten = 0;
-    for (offset, character) in text.char_indices() {
-        let replacement = match character {
-            '&' => "&amp;",
-            '<' => "&lt;",
-            '>' => "&gt;",
-            '"' if attribute => "&quot;",
-            '\n' if attribute => "&#10;",
+    // Every character that needs escaping is ASCII, and in UTF-8 no byte of a longer character
+    // is below 0x80, so scanning bytes finds them and every offset found is a character boundary.
+    for (offset, byte) in text.bytes().enumerate() {
+        let replacement = match byte {
+            b'&' => "&amp;",
+            b'<' => "&lt;",
+            b'>' => "&gt;",
+            b'"' if attribute => "&quot;",
+            b'\n' if attribute => "&#10;",
             // Control characters other than tab, newline and carriage return are not allowed in
             // XML 1.0 at all, so they are dropped.
-            control if control < ' ' && !matches!(control, '\t' | '\n' | '\r') => "",
+            control if control < b' ' && !matches!(control, b'\t' | b'\n' | b'\r') => "",
             _ => continue,
         };
         out.push_str(&text[unwritten..offset]);
         out.push_str(replacement);
-        unwritten = offset + character.len_utf8();
+        unwritten = offset + 1;
     }
     out.push_str(&text[unwritten..]);
 }

@@ -6,8 +6,8 @@
 //! from the rebuilt book as from the original and turn both into the same plain text. Plain
 //! text books in each paragraph style (and Markdown) are converted to EPUB by LoreForge and by
 //! Calibre, and Calibre must turn both EPUBs into the same paragraphs. Real EPUBs converted by
-//! Calibre to AZW3 and to joint MOBI/KF8 are read by LoreForge and written as EPUB, and Calibre
-//! must turn that EPUB into the same paragraphs as the Kindle book.
+//! Calibre to AZW3, to joint MOBI/KF8 and to old MOBI 6 are read by LoreForge and written as
+//! EPUB, and Calibre must turn that EPUB into the same paragraphs as the Kindle book.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -91,6 +91,10 @@ fn kindle_books_convert_to_epubs_with_the_same_paragraphs() {
             (
                 format!("joint{number}.mobi"),
                 &["--mobi-file-type", "both"][..],
+            ),
+            (
+                format!("old{number}.mobi"),
+                &["--mobi-file-type", "old"][..],
             ),
         ];
         for (name, options) in kindle_books {

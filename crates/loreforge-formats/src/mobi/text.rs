@@ -67,6 +67,16 @@ impl Codec {
         }
     }
 
+    /// `bytes` as text, as [`Codec::decode`] gives it, reusing their memory where they are
+    /// already valid UTF-8.
+    pub(crate) fn decode_owned(self, bytes: Vec<u8>) -> String {
+        match self {
+            Self::Utf8 => String::from_utf8(bytes)
+                .unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned()),
+            Self::Windows1252 => self.decode(&bytes),
+        }
+    }
+
     /// `text` in the encoding; characters Windows-1252 lacks become `?`.
     pub(crate) fn encode(self, text: &str) -> Vec<u8> {
         match self {

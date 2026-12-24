@@ -371,6 +371,18 @@ fn mobi_benchmarks(criterion: &mut Criterion) {
     criterion.bench_function("azw3_read_publication_20mb", |bench| {
         bench.iter(|| mobi::read_publication(black_box(&azw3_path)));
     });
+
+    // About 20 MB of MOBI 6 text over 1,000 pages, HUFF/CDIC compressed as Amazon's tools do.
+    let mobi6_path = folder.path().join("old.mobi");
+    let html = mobi_builder::mobi6_html(1_000, 135);
+    std::fs::write(
+        &mobi6_path,
+        mobi_builder::build_mobi6(html.as_bytes(), &[jpeg(600, 800)], true),
+    )
+    .expect("write MOBI 6");
+    criterion.bench_function("mobi6_huff_read_publication_20mb", |bench| {
+        bench.iter(|| mobi::read_publication(black_box(&mobi6_path)));
+    });
 }
 
 fn comic_benchmarks(criterion: &mut Criterion) {

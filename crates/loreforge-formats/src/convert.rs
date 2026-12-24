@@ -105,6 +105,19 @@ pub struct GuideReference {
     pub fragment: Option<String>,
 }
 
+/// What ends an XHTML page that [`push_xhtml_start`] started.
+pub(crate) const XHTML_END: &str = "</body>\n</html>\n";
+
+/// Start an XHTML page titled `title` in `out`: everything up to and including `<body>`.
+pub(crate) fn push_xhtml_start(out: &mut String, title: &str) {
+    out.push_str(
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<html \
+         xmlns=\"http://www.w3.org/1999/xhtml\">\n<head>\n<title>",
+    );
+    crate::xml::push_text(out, title);
+    out.push_str("</title>\n</head>\n<body>\n");
+}
+
 /// The media type of a file named `path`, guessed from its extension, for manifest items that
 /// do not give one; `application/octet-stream` when the extension is unknown.
 pub(crate) fn guess_media_type(path: &str) -> &'static str {
