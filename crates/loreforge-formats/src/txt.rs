@@ -5,6 +5,8 @@
 //! characters, read as UTF-8) are looked at, and they must be exactly the title, the blank
 //! lines and the authors. Calibre does not write metadata into plain text files, and neither
 //! does LoreForge; TXTZ archives (see [`crate::extz`]) carry full metadata.
+//!
+//! For conversion, [`read_publication`] turns a plain text or Markdown book into XHTML pages.
 
 use std::fs::File;
 use std::io::Read;
@@ -15,6 +17,11 @@ use regex::Regex;
 
 use crate::values::{collapse, split_authors};
 use crate::{BookMetadata, FormatError};
+
+mod input;
+mod markup;
+
+pub use input::{Formatting, Paragraphs, TextOptions, read_publication, read_publication_from};
 
 /// How many characters of the first lines Calibre looks at.
 const HEADER_CHARS: usize = 1024;

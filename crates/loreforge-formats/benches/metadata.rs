@@ -9,7 +9,8 @@
 //! For CBZ: reading and replacing the `ComicBookInfo` comment of a 20 MB archive of 400 pages.
 //! For FB2: reading and rewriting the description of a 20 MB book with 2,000 sections. For
 //! DOCX: reading and rewriting the properties of a 20 MB document with 200 images. For TXT and
-//! HTML: reading the header of a 20 MB book (Calibre reads only its start). For TXTZ: reading
+//! HTML: reading the header of a 20 MB book (Calibre reads only its start), and turning the
+//! 20 MB TXT book into a publication of XHTML pages for conversion. For TXTZ: reading
 //! and rewriting the package document of an archive holding 20 MB of text. Cover benchmarks
 //! read a 600 by 800 JPEG cover from the 20 MB EPUB, MOBI, FB2 (base64), CBZ and DOCX files,
 //! draw a 600 by 800 cover, draw the styled title page of an EPUB without a cover image (with
@@ -589,6 +590,9 @@ fn text_benchmarks(criterion: &mut Criterion) {
     std::fs::write(&text_path, format!("Dune\n\n\nFrank Herbert\n{body}")).expect("write TXT");
     criterion.bench_function("txt_read_metadata_20mb", |bench| {
         bench.iter(|| txt::read_metadata(black_box(&text_path)));
+    });
+    criterion.bench_function("txt_read_publication_20mb", |bench| {
+        bench.iter(|| txt::read_publication(black_box(&text_path), &txt::TextOptions::default()));
     });
 
     let html_path = folder.path().join("book.html");

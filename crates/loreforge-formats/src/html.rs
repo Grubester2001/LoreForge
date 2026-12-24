@@ -170,25 +170,34 @@ fn read(bytes: &[u8], context: &ReadContext) -> BookMetadata {
 }
 
 /// The text of an HTML document: decoded by its byte-order mark, else the encoding it
-/// declares, else as UTF-8 if it is valid UTF-8 (a character cut off at the end aside) and as
-/// Windows-1252 if not.
+/// declares, else as [`decode_plain`] decodes it.
 pub(crate) fn decode(bytes: &[u8]) -> Cow<'_, str> {
+    if Encoding::for_bom(bytes).is_none() {
+        let head = &bytes[..bytes.len().min(DECLARATION_BYTES)];
+        let declared = DECLARATIONS.iter().find_map(|pattern| {
+            let label = pattern.captures(head)?.get(1)?.as_bytes();
+            Encoding::for_label(label).map(Encoding::output_encoding)
+        });
+        if let Some(encoding) = declared {
+            return encoding.decode_without_bom_handling(bytes).0;
+        }
+    }
+    decode_plain(bytes)
+}
+
+/// Text that declares no encoding: decoded by its byte-order mark, else as UTF-8 if it is
+/// valid UTF-8 (a character cut off at the end aside) and as Windows-1252 if not.
+pub(crate) fn decode_plain(bytes: &[u8]) -> Cow<'_, str> {
     if let Some((encoding, bom_length)) = Encoding::for_bom(bytes) {
         return encoding.decode_without_bom_handling(&bytes[bom_length..]).0;
     }
-    let head = &bytes[..bytes.len().min(DECLARATION_BYTES)];
-    let declared = DECLARATIONS.iter().find_map(|pattern| {
-        let label = pattern.captures(head)?.get(1)?.as_bytes();
-        Encoding::for_label(label).map(Encoding::output_encoding)
-    });
-    let encoding = declared.unwrap_or_else(|| {
-        // `error_len` is `None` when the only problem is a character cut off at the end.
+    // `error_len` is `None` when the only problem is a character cut off at the end.
+    let encoding =
         if std::str::from_utf8(bytes).map_or_else(|error| error.error_len().is_none(), |_| true) {
             UTF_8
         } else {
             WINDOWS_1252
-        }
-    });
+        };
     encoding.decode_without_bom_handling(bytes).0
 }
 

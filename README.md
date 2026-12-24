@@ -141,9 +141,11 @@ LOREFORGE_REAL_BOOKS="C:/Users/me/Books" \
         --test calibre_import -- --ignored --test-threads=1
 ```
 
-The conversion test reads each of your EPUBs into LoreForge's intermediate form and writes it
-out again, then checks that Calibre reads the same metadata from the rebuilt book as from the
-original and that `ebook-convert` turns both into the same text:
+The conversion tests read each of your EPUBs into LoreForge's intermediate form and write it
+out again, then check that Calibre reads the same metadata from the rebuilt book as from the
+original and that `ebook-convert` turns both into the same text. They also convert plain text
+books in each paragraph style, and in Markdown, to EPUB with LoreForge and with Calibre, and
+check that Calibre turns both EPUBs into the same paragraphs:
 
 ```sh
 LOREFORGE_CALIBREDB="C:/Program Files/Calibre2/calibredb.exe" \

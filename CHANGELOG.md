@@ -445,6 +445,15 @@ All notable changes to LoreForge are recorded here. The format follows
   pictures stored and text deflated, compressed in parallel). Calibre reads the same metadata
   from rebuilt real EPUBs as from the originals and converts both to the same text. Reading a
   20 MB EPUB takes about 7.5 ms and writing it about 2.7 ms.
+- Plain text and Markdown books convert: `txt::read_publication` reads a TXT (or `.md`) book into
+  a `Publication` as Calibre's TXT input does. Paragraphs are found the way the book marks them
+  (blank lines, one per line, indents, or hand-wrapped lines with no marks, detected as Calibre
+  detects them); Calibre's heuristic formatting turns chapter headings into headings that start
+  a page and fill the table of contents, centres scene breaks, marks `*`, `_`, `/` and `~`
+  italics and makes quotes, dashes and ellipses typographic; books with five or more Markdown
+  marks (Calibre's test) are read as CommonMark. Calibre turns LoreForge's EPUB and its own into
+  the same paragraphs for books in every style. A 20 MB book converts in about 94 ms, its
+  paragraphs and pages made on every core.
 
 ### Changed
 

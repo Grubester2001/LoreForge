@@ -72,6 +72,8 @@ parley = { version = "0.14", default-features = false, features = ["std"], optio
 # Blitz's map between the text of a page's nodes and the text it lays out, for places in a book
 # that survive laying it out again (bookmarks). Blitz depends on this version itself.
 parley_web = { version = "0.2", default-features = false, optional = true }
+# Markdown text books are converted to HTML (CommonMark, pure Rust).
+pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
 # HTML entities appear in MOBI titles.
 quick-xml = { version = "0.42", features = ["escape-html"] }
 # Thumbnails are made on every core.
