@@ -9,7 +9,7 @@ use rayon::prelude::*;
 use zip::ZipArchive;
 
 use super::cover::{OBFUSCATION_ALGORITHMS, encryption_entries};
-use super::toc::{Link, nav_links, ncx_links};
+use super::toc::links;
 use super::{entry_text, package_path};
 use crate::FormatError;
 use crate::archive::entry_bytes;
@@ -17,7 +17,7 @@ use crate::cover::opf::Lenient;
 use crate::cover::{folder_of, resolve};
 use crate::render::{LaidOutPage, PageStyle, SearchHit, Window, search_page};
 use crate::toc::{Anchor, Location, TocEntry};
-use crate::tree::{Element, parse_root};
+use crate::tree::parse_root;
 
 /// An EPUB opened for reading.
 ///
@@ -138,11 +138,7 @@ impl<R: Read + Seek> Book<R> {
     /// outside the spine are left out; an unreadable table of contents reads as empty, so the
     /// book can still be read.
     pub fn table_of_contents(&mut self) -> Vec<TocEntry> {
-        let mut links = read_links(&mut self.archive, self.nav.as_deref(), nav_links);
-        if links.is_empty() {
-            links = read_links(&mut self.archive, self.ncx.as_deref(), ncx_links);
-        }
-        links
+        links(&mut self.archive, self.nav.as_deref(), self.ncx.as_deref())
             .into_iter()
             .filter_map(|link| {
                 Some(TocEntry {
@@ -218,22 +214,6 @@ impl<R: Read + Seek> Book<R> {
             entry_bytes(archive, entry)
         })
     }
-}
-
-/// The table of contents links in the archive entry at `path`, read by `parse`; none if there is
-/// no such entry or it cannot be parsed.
-fn read_links<R: Read + Seek>(
-    archive: &mut ZipArchive<R>,
-    path: Option<&str>,
-    parse: fn(&Element, &str) -> Vec<Link>,
-) -> Vec<Link> {
-    let Some(path) = path else {
-        return Vec::new();
-    };
-    entry_text(archive, path)
-        .ok()
-        .and_then(|text| parse_root(&text, "the table of contents").ok())
-        .map_or_else(Vec::new, |root| parse(&root.element, path))
 }
 
 #[cfg(test)]

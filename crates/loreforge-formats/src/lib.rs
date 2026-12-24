@@ -13,10 +13,14 @@
 //!
 //! Covers: each format's `read_cover` finds the cover Calibre would, [`cover::generate`] draws a
 //! cover for a book without one, and [`thumbnail`] keeps a folder of small copies for browsing.
+//!
+//! Conversion: [`convert::Publication`] is the form a book takes between formats; EPUBs are
+//! read into one and written from one ([`epub::read_publication`], [`epub::write_publication`]).
 
 mod archive;
 pub mod comic;
 mod context;
+pub mod convert;
 pub mod cover;
 pub mod docx;
 pub mod entities;

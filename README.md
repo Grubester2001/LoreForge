@@ -141,6 +141,16 @@ LOREFORGE_REAL_BOOKS="C:/Users/me/Books" \
         --test calibre_import -- --ignored --test-threads=1
 ```
 
+The conversion test reads each of your EPUBs into LoreForge's intermediate form and writes it
+out again, then checks that Calibre reads the same metadata from the rebuilt book as from the
+original and that `ebook-convert` turns both into the same text:
+
+```sh
+LOREFORGE_CALIBREDB="C:/Program Files/Calibre2/calibredb.exe" \
+LOREFORGE_REAL_BOOKS="C:/Users/me/Books" \
+    cargo test -p loreforge-formats --test calibre_conversion -- --ignored
+```
+
 The metadata download tests compare title case and search words with Calibre's own functions
 (through `calibre-debug`, found next to `calibredb`), and compare what LoreForge downloads from
 Google Books with what Calibre's `fetch-ebook-metadata` downloads for the same searches. The
@@ -157,7 +167,7 @@ LOREFORGE_CALIBREDB="C:/Program Files/Calibre2/calibredb.exe" \
 | Path | Contents |
 | --- | --- |
 | `crates/loreforge-core` | Shared library: Calibre library access, sort rules, logging |
-| `crates/loreforge-formats` | Metadata embedded in book files (EPUB, PDF, MOBI/AZW3, CBZ/CBR/CB7, FB2, DOCX, TXT/TXTZ, HTML/HTMLZ) |
+| `crates/loreforge-formats` | Metadata embedded in book files (EPUB, PDF, MOBI/AZW3, CBZ/CBR/CB7, FB2, DOCX, TXT/TXTZ, HTML/HTMLZ), the reader's page layout, and the conversion pipeline's intermediate form |
 | `crates/loreforge-sources` | Metadata and cover download (Google Books, Open Library) through pluggable sources |
 | `apps/loreforge-gui` | Desktop app (`egui`/`eframe`), builds the `loreforge` executable |
 | `assets/icons` | App icon: multi-size `.ico` (embedded in the Windows exe) and 256 px PNG |

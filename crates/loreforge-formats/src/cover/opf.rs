@@ -153,22 +153,67 @@ impl<'doc> Lenient<'doc> {
     /// items that are missing or have no link; the last manifest item with an id wins.
     #[cfg(feature = "render")]
     pub(crate) fn spine_links(&self) -> Vec<&str> {
+        self.spine_entries()
+            .into_iter()
+            .map(|(href, _)| href)
+            .collect()
+    }
+
+    /// The spine as [`Lenient::spine_links`] reads it, each link with whether its reference is
+    /// linear (anything but `linear="no"`, in any case).
+    pub(crate) fn spine_entries(&self) -> Vec<(&str, bool)> {
         self.spine()
             .into_iter()
-            .filter_map(|reference| reference.attribute("idref"))
-            .filter_map(|idref| {
-                self.items
+            .filter_map(|reference| {
+                let idref = reference.attribute("idref")?;
+                let item = self
+                    .items
                     .iter()
                     .rev()
-                    .find(|item| item.element.attribute("id") == Some(idref))
+                    .find(|item| item.element.attribute("id") == Some(idref))?;
+                let linear = !reference
+                    .attribute("linear")
+                    .is_some_and(|linear| linear.trim().eq_ignore_ascii_case("no"));
+                Some((item.href.as_ref(), linear))
             })
-            .map(|item| item.href.as_ref())
-            .filter(|href| !href.is_empty())
+            .filter(|(href, _)| !href.is_empty())
+            .collect()
+    }
+
+    /// The manifest items with a link, in order: each link (percent-decoded) with the item's
+    /// media type, if it gives one.
+    pub(crate) fn manifest(&self) -> impl Iterator<Item = (&str, Option<&str>)> {
+        self.items
+            .iter()
+            .filter(|item| !item.href.is_empty())
+            .map(|item| (item.href.as_ref(), item.element.attribute("media-type")))
+    }
+
+    /// The guide's references with a type and link, in order: each as `(type, title, link)`,
+    /// the link percent-decoded and the title empty when missing.
+    pub(crate) fn guide(&self) -> Vec<(&'doc str, &'doc str, Cow<'doc, str>)> {
+        descendants(self.root)
+            .into_iter()
+            .filter(|element| element.local == "guide")
+            .flat_map(Element::elements)
+            .filter(|reference| reference.local == "reference")
+            .filter_map(|reference| {
+                let kind = reference
+                    .attribute("type")
+                    .filter(|kind| !kind.is_empty())?;
+                let href = reference
+                    .attribute("href")
+                    .filter(|href| !href.is_empty())?;
+                Some((
+                    kind,
+                    reference.attribute("title").unwrap_or_default(),
+                    unquote(href),
+                ))
+            })
             .collect()
     }
 
     /// The link of the EPUB 3 navigation document: the manifest item with the `nav` property.
-    #[cfg(feature = "render")]
     pub(crate) fn nav_link(&self) -> Option<&str> {
         self.items
             .iter()
@@ -185,7 +230,6 @@ impl<'doc> Lenient<'doc> {
 
     /// The link of the EPUB 2 table of contents (NCX): the manifest item the spine's `toc`
     /// attribute names, else the first item of the NCX media type.
-    #[cfg(feature = "render")]
     pub(crate) fn ncx_link(&self) -> Option<&str> {
         let named = descendants(self.root)
             .into_iter()

@@ -2,7 +2,8 @@
 //!
 //! Measures reading and writing the metadata of a package document typical of a Calibre-made
 //! EPUB 3 (every field set, plus a 300-item manifest), and rewriting the metadata of a 20 MB
-//! EPUB, which copies every other entry without recompressing it. For PDF: reading and
+//! EPUB, which copies every other entry without recompressing it; reading that EPUB into a
+//! publication for conversion, and writing the publication as an EPUB again. For PDF: reading and
 //! writing (an appended update) the metadata of a 20 MB file with 2,000 pages. For MOBI:
 //! reading and rewriting the metadata of a 20 MB joint MOBI/KF8 book with 5,000 text records.
 //! For CBZ: reading and replacing the `ComicBookInfo` comment of a 20 MB archive of 400 pages.
@@ -188,6 +189,16 @@ fn opf_benchmarks(criterion: &mut Criterion) {
     });
     criterion.bench_function("epub_read_cover_20mb", |bench| {
         bench.iter(|| epub::read_cover(black_box(&path)));
+    });
+    criterion.bench_function("epub_read_publication_20mb", |bench| {
+        bench.iter(|| epub::read_publication(black_box(&path)));
+    });
+    let publication = epub::read_publication(&path).expect("the EPUB reads");
+    criterion.bench_function("epub_write_publication_20mb", |bench| {
+        bench.iter(|| {
+            let mut target = std::io::Cursor::new(Vec::new());
+            epub::write_publication_to(black_box(&publication), &mut target)
+        });
     });
 }
 

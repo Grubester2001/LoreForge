@@ -66,6 +66,9 @@ pub(super) fn read(package: &Package, context: &ReadContext) -> BookMetadata {
     };
     let mut publishers = Vec::new();
     let mut descriptions = Vec::new();
+    // EPUB 2: an ISBN written without a scheme, used when no identifier names its scheme as
+    // ISBN.
+    let mut bare_isbn = None;
     for element in &package.children {
         match element.local.as_str() {
             "subject" if element.is_dc("subject") => metadata.tags.extend(
@@ -86,10 +89,19 @@ pub(super) fn read(package: &Package, context: &ReadContext) -> BookMetadata {
             "identifier" if element.is_dc("identifier") => {
                 if let Some((scheme, value)) = identifier(element, v3) {
                     metadata.identifiers.insert(scheme, value);
+                } else if !v3 && bare_isbn.is_none() && element.opf_attr("scheme").is_none() {
+                    bare_isbn = isbn_without_scheme(&element.text);
                 }
             }
             _ => {}
         }
+    }
+    if let Some(isbn) = bare_isbn {
+        // `entry(...).or_insert` adds the ISBN only if the map has none yet.
+        metadata
+            .identifiers
+            .entry("isbn".to_owned())
+            .or_insert(isbn);
     }
     publishers.retain(|publisher| !publisher.is_empty());
     descriptions.retain(|description| !description.is_empty());
@@ -293,6 +305,22 @@ fn published(package: &Package, context: &ReadContext) -> Option<jiff::Timestamp
 /// The `calibre:rating` meta (see [`calibre_rating`]).
 fn rating(package: &Package) -> Option<Rating> {
     calibre_rating(meta(package, "calibre:rating")?.trim().parse().ok()?)
+}
+
+/// The ISBN an EPUB 2 identifier without a scheme holds, as Calibre's OPF 2 reader finds it: the
+/// text with an optional `urn:isbn:` prefix (any case), hyphens and spaces removed, if that is a
+/// valid ISBN.
+fn isbn_without_scheme(text: &str) -> Option<String> {
+    let text = text.trim();
+    let text = text
+        .get(..9)
+        .filter(|prefix| prefix.eq_ignore_ascii_case("urn:isbn:"))
+        .map_or(text, |_| &text[9..]);
+    let digits: String = text
+        .chars()
+        .filter(|character| !matches!(character, '-' | ' '))
+        .collect();
+    valid_isbn(&digits).then_some(digits)
 }
 
 /// A `dc:identifier` as `(scheme, value)`, or `None` for one Calibre does not read as an

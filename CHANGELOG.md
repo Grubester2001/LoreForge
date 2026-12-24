@@ -435,6 +435,16 @@ All notable changes to LoreForge are recorded here. The format follows
 - `FormatError::Archive` for RAR and 7-Zip archives that cannot be read.
 - Criterion benchmarks for PDF metadata: reading a 20 MB PDF with 2,000 pages takes about
   0.2 ms and writing an update about 30 ms (most of it flushing the file to disk).
+- The conversion pipeline's intermediate form, `convert::Publication` (like Calibre's OEB
+  book): every file of a book with its media type, the spine with non-linear pages marked, the
+  table of contents, the guide, the cover, the metadata and the book's unique identifier.
+  `epub::read_publication` reads an EPUB 2 or 3 into one, decompressing its files in parallel,
+  restoring IDPF and Adobe obfuscated fonts and refusing books protected by DRM.
+  `epub::write_publication` writes one as an EPUB 2 laid out as Calibre's EPUB output lays one
+  out (uncompressed `mimetype` first, package and NCX at the root, every file at its path,
+  pictures stored and text deflated, compressed in parallel). Calibre reads the same metadata
+  from rebuilt real EPUBs as from the originals and converts both to the same text. Reading a
+  20 MB EPUB takes about 7.5 ms and writing it about 2.7 ms.
 
 ### Changed
 
@@ -472,6 +482,9 @@ All notable changes to LoreForge are recorded here. The format follows
 
 ### Fixed
 
+- EPUB 2 packages read an identifier written without a scheme as the book's ISBN when it is a
+  valid one (with or without a `urn:isbn:` prefix), unless another identifier names its scheme
+  as ISBN, as Calibre does.
 - Scrolling through an EPUB chapter no longer smears the page: the renderer kept the drawing
   commands of every earlier view and painted the new one over them all. It is now reset before
   each view, which also makes drawing a view about 20 times faster.

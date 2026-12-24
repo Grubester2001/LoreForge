@@ -23,11 +23,14 @@ const CONTAINER: &str = "META-INF/container.xml";
 #[cfg(feature = "render")]
 mod book;
 mod cover;
-#[cfg(feature = "render")]
+mod input;
+mod output;
 mod toc;
 
 #[cfg(feature = "render")]
 pub use book::Book;
+pub use input::{read_publication, read_publication_from};
+pub use output::{write_publication, write_publication_to};
 
 /// Read the metadata of the EPUB at `path`, reading dates in the system time zone.
 ///
@@ -177,6 +180,25 @@ fn entry_text<R: Read + Seek>(
         format: "EPUB",
         reason: "a metadata document is not UTF-8",
     })
+}
+
+/// The 16 bytes of the UUID `text` names (`urn:uuid:` prefix and dashes allowed), if it is one.
+fn uuid_bytes(text: &str) -> Option<[u8; 16]> {
+    let text = text.trim();
+    let text = text
+        .get(..9)
+        .filter(|prefix| prefix.eq_ignore_ascii_case("urn:uuid:"))
+        .map_or(text, |_| &text[9..]);
+    let digits: Vec<u8> = text.bytes().filter(|byte| *byte != b'-').collect();
+    if digits.len() != 32 {
+        return None;
+    }
+    let mut bytes = [0; 16];
+    // `as_chunks` views the digits as pairs (`[u8; 2]`), one pair per byte.
+    for (byte, pair) in bytes.iter_mut().zip(digits.as_chunks::<2>().0) {
+        *byte = u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok()?;
+    }
+    Some(bytes)
 }
 
 #[cfg(test)]

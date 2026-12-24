@@ -83,6 +83,8 @@ serde = { version = "1", features = ["derive"], optional = true }
 serde_json = { version = "1", features = ["preserve_order"] }
 # CB7 comics: the 7-Zip codecs Calibre reads (LZMA and LZMA2 are always included), pure Rust.
 sevenz-rust2 = { version = "0.28", default-features = false, features = ["bzip2", "deflate", "ppmd"] }
+# EPUB font obfuscation keys are SHA-1 digests of the book's identifier.
+sha1 = "0.11"
 sha2 = "0.11.3"
 thiserror = "2"
 tracing = "0.1"

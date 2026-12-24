@@ -197,6 +197,54 @@ fn epub2_takes_the_last_publisher_and_splits_subjects() {
 }
 
 #[test]
+fn epub2_reads_isbns_written_without_a_scheme_unless_one_names_its_scheme() {
+    let isbn = |identifiers: &str| {
+        read("2.0", &format!("<dc:title>T</dc:title>{identifiers}"))
+            .identifiers
+            .get("isbn")
+            .cloned()
+    };
+
+    assert_eq!(
+        isbn("<dc:identifier id=\"u\"> 9781401962135 </dc:identifier>").as_deref(),
+        Some("9781401962135")
+    );
+    assert_eq!(
+        isbn("<dc:identifier>URN:ISBN:978-1-4019-6213-5</dc:identifier>").as_deref(),
+        Some("9781401962135")
+    );
+    assert_eq!(
+        isbn("<dc:identifier>1401962130</dc:identifier>").as_deref(),
+        Some("1401962130")
+    );
+    // Other prefixes, and numbers that are not ISBNs, are not read.
+    assert_eq!(
+        isbn("<dc:identifier>isbn:9781401962135</dc:identifier>"),
+        None
+    );
+    assert_eq!(
+        isbn("<dc:identifier>ISBN 9781401962135</dc:identifier>"),
+        None
+    );
+    assert_eq!(isbn("<dc:identifier>1234567890123</dc:identifier>"), None);
+    // An identifier naming its scheme as ISBN wins, before or after.
+    assert_eq!(
+        isbn(
+            r#"<dc:identifier>9781401962135</dc:identifier>
+               <dc:identifier opf:scheme="ISBN">9780441013593</dc:identifier>"#
+        )
+        .as_deref(),
+        Some("9780441013593")
+    );
+    // EPUB 3 reads only `isbn:` and `urn:isbn:` text.
+    let epub3 = read(
+        "3.0",
+        "<dc:title>T</dc:title><dc:identifier>9781401962135</dc:identifier>",
+    );
+    assert!(epub3.identifiers.is_empty());
+}
+
+#[test]
 fn sorts_series_and_ratings_follow_calibre() {
     let meta_wins = read(
         "2.0",

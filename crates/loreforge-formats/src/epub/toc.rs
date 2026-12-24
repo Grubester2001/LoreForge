@@ -1,9 +1,14 @@
 //! An EPUB's table of contents: the EPUB 3 navigation document's `toc` list, or the EPUB 2 NCX
 //! file's navigation map.
 
+use std::io::{Read, Seek};
+
+use zip::ZipArchive;
+
+use super::entry_text;
 use crate::cover::{folder_of, resolve, unquote};
 use crate::toc::collapse_white_space;
-use crate::tree::Element;
+use crate::tree::{Element, parse_root};
 
 /// A table of contents entry as the book writes it, before its page is found in the spine.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -18,10 +23,42 @@ pub(super) struct Link {
     pub(super) fragment: Option<String>,
 }
 
+/// The table of contents of the EPUB `archive`: the entries of its navigation document at `nav`,
+/// else (if it has none, or the list is empty) those of its NCX file at `ncx`. An unreadable
+/// table of contents reads as empty, so the book can still be read.
+pub(super) fn links<R: Read + Seek>(
+    archive: &mut ZipArchive<R>,
+    nav: Option<&str>,
+    ncx: Option<&str>,
+) -> Vec<Link> {
+    let links = read_links(archive, nav, nav_links);
+    if links.is_empty() {
+        read_links(archive, ncx, ncx_links)
+    } else {
+        links
+    }
+}
+
+/// The table of contents links in the archive entry at `path`, read by `parse`; none if there is
+/// no such entry or it cannot be parsed.
+fn read_links<R: Read + Seek>(
+    archive: &mut ZipArchive<R>,
+    path: Option<&str>,
+    parse: fn(&Element, &str) -> Vec<Link>,
+) -> Vec<Link> {
+    let Some(path) = path else {
+        return Vec::new();
+    };
+    entry_text(archive, path)
+        .ok()
+        .and_then(|text| parse_root(&text, "the table of contents").ok())
+        .map_or_else(Vec::new, |root| parse(&root.element, path))
+}
+
 /// The entries of the navigation document `root`, stored in the archive at `path`: the list in
 /// its `<nav epub:type="toc">` (or its first `<nav>`, if none is marked), with headings that are
 /// not links left out but their entries kept at their depth.
-pub(super) fn nav_links(root: &Element, path: &str) -> Vec<Link> {
+fn nav_links(root: &Element, path: &str) -> Vec<Link> {
     let mut navs = Vec::new();
     find_all(root, "nav", &mut navs);
     let is_toc = |nav: &&&Element| {
@@ -67,7 +104,7 @@ fn walk_list(list: &Element, depth: usize, base: &str, links: &mut Vec<Link>) {
 
 /// The entries of the NCX document `root`, stored in the archive at `path`: its `<navMap>`'s
 /// `<navPoint>`s, each with the text of its `<navLabel>` and the `src` of its `<content>`.
-pub(super) fn ncx_links(root: &Element, path: &str) -> Vec<Link> {
+fn ncx_links(root: &Element, path: &str) -> Vec<Link> {
     let mut links = Vec::new();
     if let Some(map) = first_named(root, "navMap") {
         walk_points(map, 0, folder_of(path), &mut links);
@@ -147,7 +184,6 @@ fn find_all<'a>(element: &'a Element, name: &str, found: &mut Vec<&'a Element>) 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tree::parse_root;
 
     /// The `(title, depth, page, fragment)` of each link.
     fn summary(links: &[Link]) -> Vec<(&str, usize, &str, Option<&str>)> {

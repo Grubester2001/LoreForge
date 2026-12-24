@@ -67,6 +67,26 @@ fn build_epub(path: &Path, version: &str, metadata: &str) {
 /// Package metadata probed against Calibre: `(name, version, <metadata> body)`.
 const READ_CASES: &[(&str, &str, &str)] = &[
     (
+        "bare_isbn",
+        "2.0",
+        "<dc:title>A</dc:title><dc:identifier>978-1-4019-6213-5</dc:identifier>",
+    ),
+    (
+        "bare_isbn_urn",
+        "2.0",
+        "<dc:title>A</dc:title><dc:identifier>URN:ISBN:1401962130</dc:identifier>",
+    ),
+    (
+        "bare_isbn_loses",
+        "2.0",
+        r#"<dc:title>A</dc:title><dc:identifier>9781401962135</dc:identifier><dc:identifier opf:scheme="ISBN">9780441013593</dc:identifier>"#,
+    ),
+    (
+        "bare_isbn_prefix",
+        "2.0",
+        "<dc:title>A</dc:title><dc:identifier>isbn:9781401962135</dc:identifier>",
+    ),
+    (
         "date_only",
         "2.0",
         "<dc:title>A</dc:title><dc:date>2012-08-07</dc:date>",
